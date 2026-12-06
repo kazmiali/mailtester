@@ -71,9 +71,9 @@ export default [
     },
   },
 
-  // TypeScript test files configuration (without project)
+  // TypeScript test and benchmark files configuration (without project)
   {
-    files: ['tests/**/*.ts'],
+    files: ['tests/**/*.ts', 'bench/**/*.ts'],
     languageOptions: {
       parser: tsparser,
       parserOptions: {

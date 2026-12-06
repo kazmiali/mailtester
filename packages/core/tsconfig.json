@@ -47,7 +47,8 @@
   },
   "include": [
     "src/**/*",
-    "tests/**/*"
+    "tests/**/*",
+    "bench/**/*"
   ],
   "exclude": [
     "node_modules",
