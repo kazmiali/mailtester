@@ -6,8 +6,8 @@
  */
 
 import { describe, it, expect, beforeEach } from 'vitest';
-import { SMTPValidator } from '../../../src/validators/smtp';
-import { ErrorCode } from '../../../src/types';
+import { SMTPValidator } from '../../src/validators/smtp';
+import { ErrorCode } from '../../src/types';
 
 describe('SMTPValidator', () => {
   let validator: SMTPValidator;

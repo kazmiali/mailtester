@@ -59,7 +59,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        node-version: [20, 22]
+        node-version: [20, 22, 24]
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -76,11 +76,10 @@ jobs:
       - name: Install dependencies
         run: yarn install --immutable
 
-      - name: Run tests
-        run: yarn test
-
-      - name: Generate coverage report
-        run: yarn test:coverage
+      # Hermetic: DNS is faked and outbound network is blocked (packages/core/tests/setup).
+      # Runs the full suite once, with coverage thresholds enforced.
+      - name: Run tests with coverage
+        run: yarn workspace @mailtester/core test:coverage
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v4
@@ -140,6 +139,22 @@ jobs:
           echo "  - CJS: index.cjs"
           echo "  - Types: index.d.ts, index.d.cts"
 
+      - name: Check package.json exports (publint)
+        working-directory: packages/core
+        run: yarn dlx publint@0.3.25 --pack npm
+
+      # PKG-1 (known issue): the "require" condition resolves to the ESM index.d.ts.
+      # Remove `--ignore-rules false-esm` once exports point require -> index.d.cts.
+      - name: Check type resolution (are-the-types-wrong)
+        working-directory: packages/core
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP"
+          yarn dlx -p @arethetypeswrong/cli@0.18.5 attw "$RUNNER_TEMP"/mailtester-core-*.tgz --ignore-rules false-esm
+
+      - name: Pack smoke test (install tarball, ESM import, CJS require, TS consumers)
+        working-directory: packages/core
+        run: yarn smoke:pack
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -147,10 +162,32 @@ jobs:
           path: packages/core/dist/
           retention-days: 7
 
+  docs:
+    name: Docs build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'yarn'
+
+      - name: Install dependencies
+        run: yarn install --immutable
+
+      - name: Build documentation site
+        run: yarn docs:build
+
   ci-success:
     name: CI Success
     runs-on: ubuntu-latest
-    needs: [lint, typecheck, test, build]
+    needs: [lint, typecheck, test, build, docs]
     if: always()
     steps:
       - name: Check CI status
@@ -158,7 +195,8 @@ jobs:
           if [ "${{ needs.lint.result }}" != "success" ] || \
              [ "${{ needs.typecheck.result }}" != "success" ] || \
              [ "${{ needs.test.result }}" != "success" ] || \
-             [ "${{ needs.build.result }}" != "success" ]; then
+             [ "${{ needs.build.result }}" != "success" ] || \
+             [ "${{ needs.docs.result }}" != "success" ]; then
             echo "❌ CI failed"
             exit 1
           fi

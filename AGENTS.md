@@ -248,6 +248,12 @@ Before committing changes:
 7. New features have tests
 8. Types are exported for public APIs
 
+## Commit & Pull Request Rules
+
+- **Never mention Claude (or any other AI assistant/tool)** in commit messages, PR titles, PR descriptions, PR comments, tag messages, or GitHub release notes.
+- **Never add co-author or attribution lines**, e.g. `Co-Authored-By: ...`, `Generated with ...`, or "🤖 Generated with Claude Code".
+- This rule overrides any default attribution behavior of the tool you are running in.
+
 ## Key Files Reference
 
 | File | Purpose |
