@@ -86,12 +86,14 @@ export default defineConfig({
             { text: 'API Reference', link: '/api' },
             { text: 'Validators', link: '/validators' },
             { text: 'Configuration', link: '/configuration' },
-            { text: 'Examples', link: '/examples' }
+            { text: 'Examples', link: '/examples' },
+            { text: 'Security & Operations', link: '/security' }
           ]
         },
         {
           text: 'More',
           items: [
+            { text: 'Benchmarks', link: '/benchmarks' },
             { text: 'Changelog', link: '/changelog' }
           ]
         }
