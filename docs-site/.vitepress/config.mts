@@ -1,6 +1,12 @@
+import { readFileSync } from 'node:fs'
 import { defineConfig } from 'vitepress'
 import llmstxt from 'vitepress-plugin-llms'
 import { copyOrDownloadAsMarkdownButtons } from 'vitepress-plugin-llms'
+
+// Version shown in the nav, read from the published package (no manual bump needed)
+const corePackage = JSON.parse(
+  readFileSync(new URL('../../packages/core/package.json', import.meta.url), 'utf8')
+) as { version: string }
 
 export default defineConfig({
   title: 'mailtester',
@@ -30,6 +36,9 @@ export default defineConfig({
 
   head: [
     ['link', { rel: 'icon', type: 'image/svg+xml', href: '/logo.svg' }],
+    ['link', { rel: 'preconnect', href: 'https://fonts.googleapis.com' }],
+    ['link', { rel: 'preconnect', href: 'https://fonts.gstatic.com', crossorigin: '' }],
+    ['link', { rel: 'stylesheet', href: 'https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=Space+Mono:wght@400;700&display=swap' }],
     ['meta', { name: 'google-site-verification', content: 'tgwMGsiNBR4Z1ayY2eN4axCmmYTy8_lNgrvk_KX8KFE' }],
     ['meta', { name: 'theme-color', content: '#6366f1' }],
     ['meta', { name: 'keywords', content: 'nodejs email validation, email validator npm, typescript email validation, smtp email verification nodejs, disposable email detection, mx record check, bulk email validation, rfc 5322 email regex' }],
@@ -59,7 +68,7 @@ export default defineConfig({
       { text: 'API', link: '/api' },
       { text: 'Examples', link: '/examples' },
       {
-        text: 'v1.2.0',
+        text: `v${corePackage.version}`,
         items: [
           { text: 'Changelog', link: '/changelog' },
           { text: 'npm', link: 'https://www.npmjs.com/package/@mailtester/core' },
@@ -114,7 +123,7 @@ export default defineConfig({
     ],
 
     footer: {
-      message: 'Released under the MIT License.',
+      message: 'Released under the MIT License. · <a href="#" data-cookie-settings>Cookie settings</a>',
       copyright: 'Copyright © 2026 <a href="https://alikazmi.dev" target="_blank" rel="noopener">Muhammad Ali Kazmi</a>'
     },
 

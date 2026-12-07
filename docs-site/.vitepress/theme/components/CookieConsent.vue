@@ -1,34 +1,63 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { onBeforeUnmount, onMounted } from 'vue'
+import { useData } from 'vitepress'
+import { CONSENT_KEY, openCookieSettings, showCookieBanner } from './cookie-consent-store'
 
-const showBanner = ref(false)
-const isDark = ref(false)
+const { isDark } = useData()
 
 const CLARITY_ID = 'vqyz7pn45j'
+/** First-party cookies set by Microsoft Clarity */
+const CLARITY_COOKIES = ['_clck', '_clsk']
+
+function readConsent(): string | null {
+  try {
+    return localStorage.getItem(CONSENT_KEY)
+  } catch {
+    return null // storage blocked: ask again
+  }
+}
+
+function saveConsent(value: 'accepted' | 'rejected'): void {
+  try {
+    localStorage.setItem(CONSENT_KEY, value)
+  } catch {
+    // storage blocked: the choice applies to this page view only
+  }
+}
+
+/** Links anywhere on the page (e.g. in the footer) can open the banner with `data-cookie-settings` */
+function onDocumentClick(event: MouseEvent): void {
+  const target = event.target as Element | null
+  if (target?.closest('[data-cookie-settings]')) {
+    event.preventDefault()
+    openCookieSettings()
+  }
+}
 
 onMounted(() => {
-  // Check dark mode
-  isDark.value = document.documentElement.classList.contains('dark')
-  
-  // Check if user already made choice
-  const consent = localStorage.getItem('mailtester-cookie-consent')
+  const consent = readConsent()
   if (!consent) {
-    showBanner.value = true
+    showCookieBanner.value = true
   } else if (consent === 'accepted') {
     loadClarity()
   }
+  document.addEventListener('click', onDocumentClick)
 })
 
-function loadClarity() {
+onBeforeUnmount(() => {
+  document.removeEventListener('click', onDocumentClick)
+})
+
+function loadClarity(): void {
   // Load Microsoft Clarity script
-  if (window.clarity) return // Already loaded
-  
   const w = window as any
-  w.clarity = function(...args: any[]) {
+  if (w.clarity) return // Already loaded
+
+  w.clarity = function (...args: any[]) {
     (w.clarity.q = w.clarity.q || []).push(args)
   }
   w.clarity.q = []
-  
+
   const script = document.createElement('script')
   script.src = `https://www.clarity.ms/tag/${CLARITY_ID}`
   script.async = true
@@ -36,26 +65,44 @@ function loadClarity() {
   document.head.appendChild(script)
 }
 
-function acceptCookies() {
-  localStorage.setItem('mailtester-cookie-consent', 'accepted')
-  showBanner.value = false
+/** Delete Clarity's first-party cookies on this host and its parent domains */
+function removeClarityCookies(): void {
+  const parts = window.location.hostname.split('.')
+  const domains = parts.map((_, index) => parts.slice(index).join('.')).filter((d) => d.includes('.'))
+  for (const name of CLARITY_COOKIES) {
+    document.cookie = `${name}=; Max-Age=0; path=/`
+    for (const domain of domains) {
+      document.cookie = `${name}=; Max-Age=0; path=/; domain=${domain}`
+    }
+  }
+}
+
+function acceptCookies(): void {
+  saveConsent('accepted')
+  showCookieBanner.value = false
   loadClarity()
 }
 
-function rejectCookies() {
-  localStorage.setItem('mailtester-cookie-consent', 'rejected')
-  showBanner.value = false
+function rejectCookies(): void {
+  saveConsent('rejected')
+  showCookieBanner.value = false
+  if ((window as any).clarity) {
+    // Analytics already ran on this page: remove its cookies and reload without it
+    removeClarityCookies()
+    window.location.reload()
+  }
 }
 </script>
 
 <template>
   <Transition name="slide-up">
-    <div v-if="showBanner" class="cookie-banner" :class="{ dark: isDark }">
+    <div v-if="showCookieBanner" class="cookie-banner" :class="{ dark: isDark }" role="dialog" aria-label="Cookie consent">
       <div class="cookie-content">
         <span class="cookie-icon">📊</span>
         <p class="cookie-text">
           We use <strong>Microsoft Clarity</strong> for analytics to understand how visitors use our docs.
           Your data is anonymized and we don't collect personal information.
+          You can change this later with "Cookie settings" at the bottom of the page.
         </p>
         <div class="cookie-buttons">
           <button class="btn-accept" @click="acceptCookies">Accept</button>
