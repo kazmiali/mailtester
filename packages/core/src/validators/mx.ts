@@ -265,8 +265,8 @@ async function performDNSLookup(domain: string, config: MXValidatorConfig): Prom
  *   retries: 2,
  *   fallbackToA: true
  * });
- * const result = await validator.validate('user@example.com');
- * // result.valid = true if MX or A records found
+ * const result = await validator.validate('user@gmail.com');
+ * // result.valid = true if MX or A records found (a null MX record, e.g. example.com, is invalid)
  * // result.details.quality = 0-100 quality score
  * ```
  */

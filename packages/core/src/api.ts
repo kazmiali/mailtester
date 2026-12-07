@@ -35,8 +35,12 @@ export interface ValidatorInstance {
 /**
  * Simple email validation function
  *
- * Validates an email address using the default configuration (strict preset - all validators enabled).
- * For custom configuration, use `createValidator()` instead.
+ * Validates an email address. Without `options` the strict settings are used: all validators,
+ * including the SMTP mailbox check (which needs outbound port 25). Use `preset: 'balanced'` to
+ * skip SMTP. To reuse one configuration for many calls, use `createValidator()`.
+ *
+ * An invalid email never throws; it resolves with `valid: false`. Only an invalid configuration
+ * rejects, with a `ConfigurationError`.
  *
  * @param email - Email address to validate
  * @param options - Optional validation configuration
@@ -44,14 +48,14 @@ export interface ValidatorInstance {
  *
  * @example
  * ```typescript
- * const result = await validate('user@example.com');
+ * const result = await validate('user@gmail.com', { preset: 'balanced' });
  * console.log(result.valid); // true
- * console.log(result.score); // 95
+ * console.log(result.score); // 70 (regex 20 + typo 10 + disposable 20 + MX 20)
  * ```
  *
  * @example
  * ```typescript
- * const result = await validate('user@example.com', {
+ * const result = await validate('user@gmail.com', {
  *   preset: 'strict',
  *   earlyExit: true
  * });
@@ -76,13 +80,13 @@ export async function validate(email: string, options?: Config): Promise<Validat
  * Returns a validator object with a `validate()` method that uses the provided configuration.
  * Useful when you need to validate multiple emails with the same configuration.
  *
- * @param config - Configuration object or preset name
+ * @param config - Configuration object (validated once, here)
  * @returns Validator instance with validate() method
  *
  * @example
  * ```typescript
- * const validator = createValidator({ preset: 'strict' });
- * const result = await validator.validate('user@example.com');
+ * const validator = createValidator({ preset: 'balanced' });
+ * const result = await validator.validate('user@gmail.com');
  * ```
  *
  * @example
@@ -94,7 +98,7 @@ export async function validate(email: string, options?: Config): Promise<Validat
  *   },
  *   earlyExit: true
  * });
- * const result = await validator.validate('user@example.com');
+ * const result = await validator.validate('user@gmail.com');
  * ```
  */
 export function createValidator(config?: Config): ValidatorInstance {

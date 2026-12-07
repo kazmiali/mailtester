@@ -723,9 +723,9 @@ async function getMXHost(domain: string, timeout: number): Promise<string | null
  *   tlsRequired: false,
  *   verifyMailbox: true
  * });
- * const result = await validator.validate('user@example.com');
- * // result.valid = true if mailbox exists
- * // result.details.greylisted = true if greylisted
+ * const result = await validator.validate('user@gmail.com');
+ * // result.valid = true if the mailbox exists
+ * // result.error.details.greylisted = true if the server greylisted the check
  * ```
  */
 export class SMTPValidator extends BaseValidator {

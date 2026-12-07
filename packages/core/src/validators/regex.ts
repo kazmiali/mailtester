@@ -42,7 +42,7 @@ export interface RegexValidatorConfig {
  * @example
  * ```typescript
  * const validator = new RegexValidator({ mode: 'strict' });
- * const result = await validator.validate('user@example.com');
+ * const result = await validator.validate('user@gmail.com');
  * console.log(result.valid); // true
  * ```
  */
