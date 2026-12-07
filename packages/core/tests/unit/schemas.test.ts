@@ -126,10 +126,22 @@ describe('Validation Schemas', () => {
       expect(parsed.success).toBe(true);
     });
 
-    it('should reject config without enabled field', () => {
-      const config = {};
-      const parsed = validatorConfigSchema.safeParse(config);
+    it('should accept config without enabled field (options only)', () => {
+      const parsed = validatorConfigSchema.safeParse({ threshold: 0.9 });
+      expect(parsed.success).toBe(true);
+      // Validator options are passed through, not stripped
+      expect(parsed.success && parsed.data).toEqual({ threshold: 0.9 });
+    });
+
+    it('should reject a non-boolean enabled value', () => {
+      const parsed = validatorConfigSchema.safeParse({ enabled: 'yes', threshold: 0.9 });
       expect(parsed.success).toBe(false);
+    });
+
+    it('should reject a non-object config', () => {
+      expect(validatorConfigSchema.safeParse(null).success).toBe(false);
+      expect(validatorConfigSchema.safeParse([]).success).toBe(false);
+      expect(validatorConfigSchema.safeParse('regex').success).toBe(false);
     });
   });
 

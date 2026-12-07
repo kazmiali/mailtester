@@ -131,12 +131,14 @@ export abstract class BaseValidator {
    * @returns Validation result with error
    */
   protected handleError(error: unknown): ValidatorResult {
-    logger.error(`[${this.name}] Validation error:`, error);
-
-    // If it's already a ValidationError, use it
+    // If it's already a ValidationError, use it. These are expected outcomes (e.g. an invalid
+    // address), not failures of the library, so they are only logged at debug level.
     if (error instanceof ValidationError) {
+      logger.debug(`[${this.name}] Validation failed: ${error.code}`);
       return this.createErrorResult(error);
     }
+
+    logger.error(`[${this.name}] Validation error:`, error);
 
     // Convert other errors to ValidationError
     const validationError = new ValidationError(

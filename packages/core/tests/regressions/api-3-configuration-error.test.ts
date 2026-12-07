@@ -11,12 +11,30 @@ import { ConfigurationError } from '../../src/errors/errors';
 const INVALID = { earlyExit: 'yes' } as unknown as Config;
 
 describe('API-3: ConfigurationError for invalid config', () => {
-  it.fails('throws ConfigurationError', () => {
+  it('throws ConfigurationError', () => {
     expect(() => new ConfigManager(INVALID)).toThrow(ConfigurationError);
   });
 
   it('keeps the current message and stays an Error (guard)', () => {
     expect(() => new ConfigManager(INVALID)).toThrow(Error);
     expect(() => new ConfigManager(INVALID)).toThrow(/^Invalid configuration: /);
+  });
+
+  it('getValue() throws ConfigurationError for an unknown key, with the same message', () => {
+    const manager = new ConfigManager();
+
+    expect(() => manager.getValue('validators.nope.enabled')).toThrow(ConfigurationError);
+    expect(() => manager.getValue('validators.nope.enabled')).toThrow(
+      'Configuration key "validators.nope.enabled" not found'
+    );
+  });
+
+  it('carries the INVALID_CONFIG code', () => {
+    try {
+      new ConfigManager(INVALID);
+      expect.unreachable();
+    } catch (error) {
+      expect((error as ConfigurationError).code).toBe('INVALID_CONFIG');
+    }
   });
 });

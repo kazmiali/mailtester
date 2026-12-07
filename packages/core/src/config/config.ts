@@ -7,7 +7,13 @@
  */
 
 import { configSchema } from '../schemas';
+import { ConfigurationError } from '../errors/errors';
 import type { ValidatorConfig } from '../types';
+import type { RegexValidatorConfig } from '../validators/regex';
+import type { TypoValidatorConfig } from '../validators/typo';
+import type { DisposableValidatorConfig } from '../validators/disposable';
+import type { MXValidatorConfig } from '../validators/mx';
+import type { SMTPValidatorConfig } from '../validators/smtp';
 
 /**
  * Default configuration
@@ -71,37 +77,86 @@ const permissivePreset = {
 } as const;
 
 /**
+ * Options object for any validator (`enabled` plus that validator's own options)
+ */
+type AnyValidatorConfig =
+  | ValidatorConfig
+  | RegexValidatorConfig
+  | TypoValidatorConfig
+  | DisposableValidatorConfig
+  | MXValidatorConfig
+  | SMTPValidatorConfig;
+
+/**
  * Configuration type
+ *
+ * Each validator accepts `true` / `false` or an options object. An options object without
+ * `enabled` keeps the preset's (or default's) on/off state and only changes the given options.
  */
 export interface Config {
   validators?: {
-    regex?: ValidatorConfig | boolean;
-    typo?: ValidatorConfig | boolean;
-    disposable?: ValidatorConfig | boolean;
-    mx?: ValidatorConfig | boolean;
-    smtp?: ValidatorConfig | boolean;
-    [key: string]: ValidatorConfig | boolean | undefined;
+    regex?: RegexValidatorConfig | boolean;
+    typo?: TypoValidatorConfig | boolean;
+    disposable?: DisposableValidatorConfig | boolean;
+    mx?: MXValidatorConfig | boolean;
+    smtp?: SMTPValidatorConfig | boolean;
+    /**
+     * Other keys are accepted for forward compatibility, but custom validators
+     * are **not run in 1.x**.
+     */
+    [key: string]: AnyValidatorConfig | boolean | undefined;
   };
   earlyExit?: boolean;
+  /**
+   * Overall timeout for one validation in milliseconds.
+   *
+   * **Not enforced before v1.3.0** — the value is validated and stored but not applied.
+   * Use `validators.mx.timeout` and `validators.smtp.timeout` to bound network checks.
+   */
   timeout?: number;
   preset?: 'strict' | 'balanced' | 'permissive';
 }
 
 /**
  * Merged configuration type (after processing)
- * Standard validators are guaranteed to exist
+ * Standard validators are guaranteed to exist, with `enabled` always set
  */
 export interface MergedConfig {
   validators: {
-    regex: ValidatorConfig;
-    typo: ValidatorConfig;
-    disposable: ValidatorConfig;
-    mx: ValidatorConfig;
-    smtp: ValidatorConfig;
+    regex: RegexValidatorConfig & ValidatorConfig;
+    typo: TypoValidatorConfig & ValidatorConfig;
+    disposable: DisposableValidatorConfig & ValidatorConfig;
+    mx: MXValidatorConfig & ValidatorConfig;
+    smtp: SMTPValidatorConfig & ValidatorConfig;
     [key: string]: ValidatorConfig; // For custom validators
   };
   earlyExit: boolean;
+  /** Stored but not enforced before v1.3.0 (see `Config.timeout`) */
   timeout: number | undefined;
+}
+
+/**
+ * A validator entry while merging: always an object with `enabled` set
+ */
+type ValidatorEntry = ValidatorConfig & Record<string, unknown>;
+
+/**
+ * Merge one validator setting over the current entry.
+ * - `true` / `false` turns the validator on or off and keeps its options.
+ * - An object overrides the given options; without `enabled` the current on/off state is kept.
+ */
+function mergeValidatorEntry(
+  current: ValidatorEntry | undefined,
+  value: AnyValidatorConfig | boolean
+): ValidatorEntry {
+  if (typeof value === 'boolean') {
+    return { ...current, enabled: value };
+  }
+
+  const options = value as Partial<ValidatorConfig> & Record<string, unknown>;
+  const enabled =
+    typeof options.enabled === 'boolean' ? options.enabled : (current?.enabled ?? true);
+  return { ...current, ...options, enabled };
 }
 
 /**
@@ -116,14 +171,14 @@ export class ConfigManager {
    * Create a new ConfigManager instance
    *
    * @param userConfig - User-provided configuration (optional)
-   * @throws {Error} If configuration is invalid
+   * @throws {ConfigurationError} If configuration is invalid
    */
   constructor(userConfig?: Partial<Config>) {
     // Validate user config
     if (userConfig) {
       const validationResult = configSchema.safeParse(userConfig);
       if (!validationResult.success) {
-        throw new Error(`Invalid configuration: ${validationResult.error.message}`);
+        throw new ConfigurationError(`Invalid configuration: ${validationResult.error.message}`);
       }
     }
 
@@ -134,33 +189,34 @@ export class ConfigManager {
   /**
    * Merge configurations in priority order
    *
-   * Priority: defaults -> preset -> user config
+   * Priority: defaults -> preset -> user config. Validator entries are merged field by field,
+   * so options given without `enabled` keep the preset's on/off state.
    */
   private mergeConfigurations(userConfig?: Partial<Config>): MergedConfig {
     // Start with defaults - ensure all required validators are present
-    const mergedValidators: Record<string, ValidatorConfig | boolean> = {
+    const merged: Record<string, ValidatorEntry> = {
       regex: { enabled: defaultConfig.validators.regex.enabled },
       typo: { enabled: defaultConfig.validators.typo.enabled },
-      disposable: {
-        enabled: defaultConfig.validators.disposable.enabled,
-      },
+      disposable: { enabled: defaultConfig.validators.disposable.enabled },
       mx: { enabled: defaultConfig.validators.mx.enabled },
       smtp: { enabled: defaultConfig.validators.smtp.enabled },
     };
     let earlyExit: boolean = defaultConfig.earlyExit;
     let timeout: number | undefined = defaultConfig.timeout ?? undefined;
 
+    const applyValidators = (validators: Config['validators']): void => {
+      for (const [key, value] of Object.entries(validators ?? {})) {
+        // Filter out undefined values and merge
+        if (value !== undefined) {
+          merged[key] = mergeValidatorEntry(merged[key], value);
+        }
+      }
+    };
+
     // Apply preset if specified
     if (userConfig?.preset) {
       const preset = this.getPresetConfig(userConfig.preset);
-      if (preset.validators) {
-        // Filter out undefined values and merge
-        for (const [key, value] of Object.entries(preset.validators)) {
-          if (value !== undefined) {
-            mergedValidators[key] = value as ValidatorConfig | boolean;
-          }
-        }
-      }
+      applyValidators(preset.validators);
       if (preset.earlyExit !== undefined) {
         earlyExit = preset.earlyExit;
       }
@@ -168,37 +224,18 @@ export class ConfigManager {
 
     // Apply user config (highest priority)
     if (userConfig) {
-      const { preset: _preset, ...configWithoutPreset } = userConfig;
-      if (configWithoutPreset.validators) {
-        // Filter out undefined values and merge
-        for (const [key, value] of Object.entries(configWithoutPreset.validators)) {
-          if (value !== undefined) {
-            mergedValidators[key] = value as ValidatorConfig | boolean;
-          }
-        }
+      applyValidators(userConfig.validators);
+      if (userConfig.earlyExit !== undefined) {
+        earlyExit = userConfig.earlyExit;
       }
-      if (configWithoutPreset.earlyExit !== undefined) {
-        earlyExit = configWithoutPreset.earlyExit;
-      }
-      if (configWithoutPreset.timeout !== undefined) {
-        timeout = configWithoutPreset.timeout;
+      if (userConfig.timeout !== undefined) {
+        timeout = userConfig.timeout;
       }
     }
 
-    // Normalize validators (convert booleans to config objects)
-    const normalizedValidators = this.normalizeValidators(mergedValidators);
-
-    // Ensure all standard validators exist (guaranteed by type)
-    const validators: MergedConfig['validators'] = {
-      regex: normalizedValidators.regex ?? { enabled: defaultConfig.validators.regex.enabled },
-      typo: normalizedValidators.typo ?? { enabled: defaultConfig.validators.typo.enabled },
-      disposable: normalizedValidators.disposable ?? {
-        enabled: defaultConfig.validators.disposable.enabled,
-      },
-      mx: normalizedValidators.mx ?? { enabled: defaultConfig.validators.mx.enabled },
-      smtp: normalizedValidators.smtp ?? { enabled: defaultConfig.validators.smtp.enabled },
-      ...normalizedValidators, // Include custom validators
-    };
+    // Standard validators always exist (they are seeded from the defaults above); option values
+    // come from the user's config as given (they are not type-checked at runtime in 1.x)
+    const validators = merged as unknown as MergedConfig['validators'];
 
     return {
       validators,
@@ -257,29 +294,6 @@ export class ConfigManager {
   }
 
   /**
-   * Normalize validators: convert booleans to config objects
-   */
-  private normalizeValidators(
-    validators: Record<string, ValidatorConfig | boolean | undefined>
-  ): Record<string, ValidatorConfig> {
-    const normalized: Record<string, ValidatorConfig> = {};
-
-    for (const [key, value] of Object.entries(validators)) {
-      if (value === undefined) {
-        continue;
-      }
-
-      if (typeof value === 'boolean') {
-        normalized[key] = { enabled: value };
-      } else if (value !== undefined) {
-        normalized[key] = value;
-      }
-    }
-
-    return normalized;
-  }
-
-  /**
    * Get the merged configuration
    */
   get(): MergedConfig {
@@ -290,6 +304,7 @@ export class ConfigManager {
    * Get a specific configuration value
    *
    * @param key - Configuration key path (e.g., 'validators.regex.enabled')
+   * @throws {ConfigurationError} If the key does not exist
    */
   getValue<T = unknown>(key: string): T {
     const keys = key.split('.');
@@ -299,7 +314,7 @@ export class ConfigManager {
       if (value && typeof value === 'object' && k in (value as Record<string, unknown>)) {
         value = (value as Record<string, unknown>)[k];
       } else {
-        throw new Error(`Configuration key "${key}" not found`);
+        throw new ConfigurationError(`Configuration key "${key}" not found`);
       }
     }
 

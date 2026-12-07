@@ -2,13 +2,14 @@
  * Public API tests for mailtester
  */
 import { describe, it, expect } from 'vitest';
+import pkg from '../../package.json';
 import { validate, createValidator, validateBulk, VERSION } from '../../src/index';
 
 describe('mailtester setup verification', () => {
   it('should export VERSION constant', () => {
     expect(VERSION).toBeDefined();
     expect(typeof VERSION).toBe('string');
-    expect(VERSION).toBe('1.0.0');
+    expect(VERSION).toBe(pkg.version);
   });
 
   it('should export validate function', () => {
@@ -30,12 +31,13 @@ describe('mailtester setup verification', () => {
 describe('validate() - simple validation function', () => {
   describe('valid emails', () => {
     it('should validate valid email format', async () => {
-      const result = await validate('user@example.com', {
+      // gmail.com: example.com publishes a null MX (accepts no email), so it is not a valid mailbox
+      const result = await validate('user@gmail.com', {
         validators: { smtp: { enabled: false } }, // Disable SMTP for speed in tests
       });
       expect(result).toBeDefined();
       expect(result.valid).toBe(true);
-      expect(result.email).toBe('user@example.com');
+      expect(result.email).toBe('user@gmail.com');
       expect(result.score).toBeGreaterThan(0);
       expect(result.validators).toBeDefined();
     });
@@ -92,7 +94,7 @@ describe('validate() - simple validation function', () => {
 
   describe('with options', () => {
     it('should accept validator options', async () => {
-      const result = await validate('user@example.com', {
+      const result = await validate('user@gmail.com', {
         validators: {
           regex: { enabled: true },
           smtp: { enabled: false },
@@ -129,12 +131,12 @@ describe('validate() - simple validation function', () => {
 
   describe('edge cases', () => {
     it('should handle whitespace in email', async () => {
-      const result = await validate('  user@example.com  ', {
+      const result = await validate('  user@gmail.com  ', {
         validators: { smtp: { enabled: false } }, // Disable SMTP for speed in tests
       });
       // Email normalization happens in validators, but context stores original
       // The result email should match what was passed in
-      expect(result.email).toBe('  user@example.com  ');
+      expect(result.email).toBe('  user@gmail.com  ');
       // But validation should still work (validators normalize internally)
       expect(result.valid).toBe(true);
     });
@@ -187,10 +189,10 @@ describe('createValidator() - factory function', () => {
     const validator = createValidator({
       validators: { smtp: { enabled: false } }, // Disable SMTP for speed in tests
     });
-    const result = await validator.validate('user@example.com');
+    const result = await validator.validate('user@gmail.com');
     expect(result).toBeDefined();
     expect(result.valid).toBe(true);
-    expect(result.email).toBe('user@example.com');
+    expect(result.email).toBe('user@gmail.com');
   });
 
   it('should use same config for multiple validations', async () => {
@@ -394,7 +396,7 @@ describe('validateBulk() - bulk validation function', () => {
 
   describe('configuration options', () => {
     it('should use provided configuration', async () => {
-      const emails = ['user@example.com', 'test@mailinator.com'];
+      const emails = ['user@gmail.com', 'test@mailinator.com'];
 
       const result = await validateBulk(emails, {
         config: {

@@ -63,10 +63,12 @@ describe('ValidationOrchestrator', () => {
       expect(result.valid).toBe(false);
       expect(result.validators.regex).toBeDefined();
       expect(result.validators.regex?.valid).toBe(false);
-      // All validators should run even if regex fails
+      // Offline validators still run after a format failure...
       expect(result.validators.typo).toBeDefined();
       expect(result.validators.disposable).toBeDefined();
-      expect(result.validators.mx).toBeDefined();
+      // ...but network validators never get an invalid address
+      expect(result.validators.mx).toBeUndefined();
+      expect(result.validators.smtp).toBeUndefined();
     });
 
     it('should skip disabled validators', async () => {

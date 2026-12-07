@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { BulkProcessor } from '../../src/bulk/processor';
 
 describe('BUG-15a: rate limiter reused across process() calls', () => {
-  it.fails('does not apply a previous call’s rate limit to a call without rateLimit', async () => {
+  it('does not apply a previous call’s rate limit to a call without rateLimit', async () => {
     const processor = new BulkProcessor();
 
     await processor.process(['a@example.org', 'b@example.org'], {
