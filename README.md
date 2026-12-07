@@ -31,13 +31,14 @@ npm install @mailtester/core
 ```typescript
 import { validate } from '@mailtester/core';
 
-const result = await validate('user@example.com');
+const result = await validate('user@gmail.com', { preset: 'balanced' });
 
 console.log(result.valid);  // true
-console.log(result.score);  // 85
+console.log(result.score);  // 70 (SMTP is off in "balanced")
 ```
 
-See the [core package documentation](./packages/core/README.md) for detailed usage instructions.
+Without options, `validate()` also runs the SMTP mailbox check (outbound port 25). See the
+[core package documentation](./packages/core/README.md) for detailed usage instructions.
 
 **Docs site:** [mailtester.alikazmi.dev](https://mailtester.alikazmi.dev/) ·
 [Changelog](https://mailtester.alikazmi.dev/changelog) ·
@@ -57,7 +58,7 @@ See the [core package documentation](./packages/core/README.md) for detailed usa
 
 ## Requirements
 
-- Node.js 20.0.0 or higher
+- Node.js 20.0.0 or higher (Node.js 22 or 24 recommended; Node.js 20 is end of life)
 - TypeScript 5.3+ (for TypeScript users)
 
 ## Development
@@ -67,18 +68,25 @@ See the [core package documentation](./packages/core/README.md) for detailed usa
 git clone https://github.com/kazmiali/mailtester.git
 cd mailtester
 
-# Install dependencies
+# Install dependencies (Yarn 4 via Corepack)
+corepack enable
 yarn install
 
 # Build all packages
 yarn build
 
-# Run tests
+# Run tests (hermetic: DNS is faked, no real network)
 yarn test
 
 # Lint code
 yarn lint
+
+# Docs site (VitePress) and the docs check (snippets type-check against the build)
+yarn docs:dev
+yarn docs:check
 ```
+
+Releases are described in [RELEASING.md](./RELEASING.md).
 
 ## Project Structure
 
@@ -91,8 +99,11 @@ mailtester/
 │       │   ├── bulk/         # Bulk processing
 │       │   ├── config/       # Configuration management
 │       │   └── ...
-│       └── tests/
-├── docs/               # Documentation
+│       ├── tests/
+│       └── bench/        # Benchmarks (see bench/RESULTS.md)
+├── docs-site/          # Documentation site (VitePress)
+├── scripts/            # Repository scripts (docs check)
+├── RELEASING.md        # Release procedure
 └── README.md
 ```
 
