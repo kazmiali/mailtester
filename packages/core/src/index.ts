@@ -88,8 +88,8 @@ export type {
  *
  * @example
  * ```typescript
- * const emails = ['user1@example.com', 'user2@example.com'];
- * const result = await validateBulk(emails);
+ * const emails = ['user1@gmail.com', 'user2@yahoo.com'];
+ * const result = await validateBulk(emails, { config: { preset: 'balanced' } });
  * console.log(result.valid); // 2
  * console.log(result.results[0].valid); // true
  * ```

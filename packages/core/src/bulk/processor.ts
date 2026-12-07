@@ -68,7 +68,7 @@ export interface BulkValidationResult {
  * @example
  * ```typescript
  * const processor = new BulkProcessor();
- * const emails = ['user1@example.com', 'user2@example.com'];
+ * const emails = ['user1@gmail.com', 'user2@yahoo.com'];
  * const result = await processor.process(emails, {
  *   concurrency: 5,
  *   onProgress: (completed, total) => console.log(`${completed}/${total}`)

@@ -69,7 +69,7 @@ interface TokenBucket {
  * });
  *
  * // Check if request is allowed
- * const allowed = await limiter.check('example.com');
+ * const allowed = await limiter.check('user@gmail.com');
  * if (!allowed.allowed) {
  *   throw new Error('Rate limit exceeded');
  * }

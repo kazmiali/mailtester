@@ -60,6 +60,7 @@ Built from the ground up with TypeScript 5.3+ strict mode:
 
 ```typescript
 // Full type safety and IntelliSense
+import { validate } from '@mailtester/core';
 import type { ValidationResult, Config } from '@mailtester/core';
 
 const config: Config = {
@@ -67,7 +68,7 @@ const config: Config = {
   earlyExit: true
 };
 
-const result: ValidationResult = await validate('user@example.com', config);
+const result: ValidationResult = await validate('user@gmail.com', config);
 ```
 
 ### 3. Bulk Validation
@@ -75,6 +76,10 @@ const result: ValidationResult = await validate('user@example.com', config);
 Process thousands of emails efficiently:
 
 ```typescript
+import { validateBulk } from '@mailtester/core';
+
+const emails = ['user1@gmail.com', 'user2@yahoo.com'];
+
 const result = await validateBulk(emails, {
   concurrency: 20,
   rateLimit: {
@@ -92,11 +97,16 @@ const result = await validateBulk(emails, {
 Get a reputation score (0-100) for each email:
 
 ```typescript
-const result = await validate('user@gmail.com');
+import { validate } from '@mailtester/core';
 
-console.log(result.score);  // 85
-// Higher score = more trustworthy
+const result = await validate('user@gmail.com', { preset: 'balanced' });
+
+console.log(result.score);  // 70 — the maximum without SMTP
+// Higher score = more checks passed
 ```
+
+Each passed check adds points (regex 20, typo 10, disposable 20, MX 20, SMTP 30); see
+[Scoring](/validators#scoring).
 
 ### 5. Flexible Presets
 
@@ -141,9 +151,9 @@ npm install @mailtester/core
 ```typescript
 import { validate } from '@mailtester/core';
 
-const result = await validate('user@gmail.com');
+const result = await validate('user@gmail.com', { preset: 'balanced' });
 console.log(result.valid);  // true
-console.log(result.score);  // 85
+console.log(result.score);  // 70
 ```
 
 [Read the full documentation →](/getting-started)

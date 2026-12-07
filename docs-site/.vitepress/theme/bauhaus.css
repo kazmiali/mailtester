@@ -1,7 +1,7 @@
 /* Bauhaus Design System */
 /* Primary: Red #E63946, Blue #1D3557, Yellow #F4D03F, Black #0D0D0D */
 
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=Space+Mono:wght@400;700&display=swap');
+/* Fonts (DM Sans, Space Mono) are loaded with <link> tags in config.mts, not @import (render-blocking). */
 
 :root {
   /* Bauhaus Color Palette */

@@ -39,7 +39,7 @@ A comprehensive email validation library with RFC 5322 compliance, typo detectio
 
 ## Requirements
 
-- Node.js 20.0.0 or higher
+- Node.js 20.0.0 or higher (Node.js 20 reached end of life in April 2026 — Node.js 22 or 24 is recommended)
 - TypeScript 5.3+ (for TypeScript users)
 
 ## Installation
@@ -55,6 +55,8 @@ yarn add @mailtester/core
 pnpm add @mailtester/core
 ```
 
+ES modules (`import`) and CommonJS (`require`) are both supported, with types for each.
+
 ## Quick Start
 
 ### Basic Validation
@@ -62,25 +64,30 @@ pnpm add @mailtester/core
 ```typescript
 import { validate } from '@mailtester/core';
 
-const result = await validate('user@example.com');
+const result = await validate('user@gmail.com', { preset: 'balanced' });
 
 console.log(result.valid);  // true
-console.log(result.score);  // 85 (0-100 reputation score)
+console.log(result.score);  // 70 (0-100 reputation score; SMTP is off in "balanced")
 ```
 
-### With Configuration
+> **Without options, the SMTP check runs too.** `validate(email)` uses the strict settings: all
+> five validators, including the SMTP mailbox check on port 25. Many cloud providers and ISPs block
+> outgoing port 25, and in 1.x a failed check makes the address invalid. Use
+> `preset: 'balanced'` for web servers and bulk lists. See
+> [Security & Operations](https://mailtester.alikazmi.dev/security).
+
+### Why an Email Is Invalid
 
 ```typescript
 import { validate } from '@mailtester/core';
 
-const result = await validate('user@example.com', {
-  preset: 'balanced',  // Skip SMTP for faster validation
-  earlyExit: true      // Stop on first failure
-});
+const result = await validate('test@mailinator.com', { preset: 'balanced' });
 
 if (!result.valid) {
   console.log(`Invalid: ${result.reason}`);
-  // e.g., "Invalid: disposable"
+  // "Invalid: disposable"
+  console.log(result.validators.disposable?.error?.code);
+  // "DISPOSABLE_DOMAIN"
 }
 ```
 
@@ -97,13 +104,14 @@ const emails = [
 
 const result = await validateBulk(emails, {
   concurrency: 10,
+  config: { preset: 'balanced' },
   onProgress: (completed, total) => {
     console.log(`Progress: ${completed}/${total}`);
   }
 });
 
 console.log(`Valid: ${result.valid}/${result.total}`);
-// Valid: 2/3
+// e.g. "Valid: 2/3" (mailinator.com is disposable)
 ```
 
 ### Custom Validator Instance
@@ -111,46 +119,52 @@ console.log(`Valid: ${result.valid}/${result.total}`);
 ```typescript
 import { createValidator } from '@mailtester/core';
 
-// Create a reusable validator with custom config
+// Create a reusable validator with custom config (validated once, here)
 const validator = createValidator({
   validators: {
-    regex: { enabled: true },
-    typo: { enabled: true },
-    disposable: { enabled: true },
-    mx: { enabled: true },
-    smtp: { enabled: false }  // Disable SMTP for speed
+    regex: true,
+    typo: true,
+    disposable: true,
+    mx: { enabled: true, timeout: 3000 },
+    smtp: false  // Disable SMTP for speed
   },
   earlyExit: true
 });
 
 // Validate multiple emails with same config
 const result1 = await validator.validate('user@gmail.com');
-const result2 = await validator.validate('test@example.com');
+const result2 = await validator.validate('test@yahoo.com');
 ```
 
 ## API Reference
+
+Full reference: [mailtester.alikazmi.dev/api](https://mailtester.alikazmi.dev/api)
 
 ### `validate(email, options?)`
 
 Validates a single email address.
 
 ```typescript
-const result = await validate('user@example.com');
+import { validate } from '@mailtester/core';
+
+const result = await validate('user@gmail.com', { preset: 'balanced' });
 ```
 
 **Parameters:**
 - `email` (string) — Email address to validate
 - `options` (Config, optional) — Validation configuration
 
-**Returns:** `Promise<ValidationResult>`
+**Returns:** `Promise<ValidationResult>`. An invalid email never throws; only an invalid
+configuration rejects, with a `ConfigurationError`.
 
+<!-- docs-check: skip -->
 ```typescript
 interface ValidationResult {
   valid: boolean;           // Overall validity
   email: string;            // Email that was validated
   score: number;            // Reputation score (0-100)
-  reason?: string;          // Which validator failed (if invalid)
-  validators: {             // Individual validator results
+  reason?: 'regex' | 'typo' | 'disposable' | 'mx' | 'smtp' | 'custom' | 'rate-limit'; // First failed check
+  validators: {             // Results of the validators that ran
     regex?: ValidatorResult;
     typo?: ValidatorResult;
     disposable?: ValidatorResult;
@@ -162,6 +176,19 @@ interface ValidationResult {
     duration?: number;      // Validation duration in ms
   };
 }
+
+interface ValidatorResult {
+  valid: boolean;
+  validator: string;        // 'regex', 'mx', ...
+  error?: {
+    code: string;           // e.g. 'DISPOSABLE_DOMAIN', 'MX_NOT_FOUND'
+    message: string;
+    severity: 'warning' | 'error' | 'critical';
+    suggestion?: string;
+    details?: unknown;
+  };
+  details?: Record<string, unknown>;
+}
 ```
 
 ### `validateBulk(emails, options?)`
@@ -169,8 +196,13 @@ interface ValidationResult {
 Validates multiple email addresses concurrently.
 
 ```typescript
+import { validateBulk } from '@mailtester/core';
+
+const emails = ['user1@gmail.com', 'user2@yahoo.com'];
+
 const result = await validateBulk(emails, {
   concurrency: 10,
+  config: { preset: 'balanced' },
   onProgress: (completed, total) => console.log(`${completed}/${total}`)
 });
 ```
@@ -183,20 +215,21 @@ const result = await validateBulk(emails, {
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `concurrency` | number | 10 | Max concurrent validations |
-| `continueOnError` | boolean | true | Continue if individual validation fails |
+| `continueOnError` | boolean | true | Keep going when a single validation throws or is rate limited |
 | `onProgress` | function | — | Progress callback `(completed, total) => void` |
 | `config` | Config | — | Validation config for all emails |
-| `rateLimit` | object | — | Rate limiting configuration |
+| `rateLimit` | object | — | Rate limits: `{ global?, perDomain? }`, each `{ requests, window }` (seconds) |
 
 **Returns:** `Promise<BulkValidationResult>`
 
+<!-- docs-check: skip -->
 ```typescript
 interface BulkValidationResult {
-  results: ValidationResult[];  // Individual results
+  results: ValidationResult[];  // Individual results, same order as the input
   total: number;                // Total emails processed
   valid: number;                // Count of valid emails
-  invalid: number;              // Count of invalid emails
-  errors: number;               // Count of errors
+  invalid: number;              // Count of invalid emails (including rate-limited ones)
+  errors: number;               // Count of validations that threw
   duration: number;             // Total duration in ms
 }
 ```
@@ -206,164 +239,107 @@ interface BulkValidationResult {
 Creates a reusable validator instance with custom configuration.
 
 ```typescript
-const validator = createValidator({ preset: 'strict' });
-const result = await validator.validate('user@example.com');
+import { createValidator } from '@mailtester/core';
+
+const validator = createValidator({ preset: 'balanced' });
+const result = await validator.validate('user@gmail.com');
 ```
 
 **Parameters:**
 - `config` (Config, optional) — Validator configuration
 
-**Returns:** `ValidatorInstance`
+**Returns:** `ValidatorInstance` with `validate(email)` and `getConfig()`.
 
-```typescript
-interface ValidatorInstance {
-  validate(email: string): Promise<ValidationResult>;
-  getConfig(): MergedConfig;
-}
-```
+### `VERSION`
+
+The installed package version as a string (`import { VERSION } from '@mailtester/core'`).
 
 ## Configuration
+
+Every option: [mailtester.alikazmi.dev/configuration](https://mailtester.alikazmi.dev/configuration)
 
 ### Presets
 
 Three built-in presets for common use cases:
 
-| Preset | Validators | Early Exit | Use Case |
-|--------|------------|------------|----------|
-| `strict` | All enabled | Yes | Maximum validation (default) |
-| `balanced` | SMTP disabled | No | Fast validation with good coverage |
-| `permissive` | Regex only | Yes | Quick format check |
+| Preset | Validators | Early Exit | Max score | Use Case |
+|--------|------------|------------|-----------|----------|
+| `strict` | All enabled | Yes | 100 | Maximum validation (default) |
+| `balanced` | SMTP disabled | No | 70 | Fast validation with good coverage |
+| `permissive` | Regex only | Yes | 20 | Quick format check |
 
 ```typescript
+import { validate } from '@mailtester/core';
+
 // Use strict preset (default)
-await validate('user@example.com', { preset: 'strict' });
+await validate('user@gmail.com', { preset: 'strict' });
 
 // Use balanced preset (no SMTP)
-await validate('user@example.com', { preset: 'balanced' });
+await validate('user@gmail.com', { preset: 'balanced' });
 
 // Use permissive preset (regex only)
-await validate('user@example.com', { preset: 'permissive' });
+await validate('user@gmail.com', { preset: 'permissive' });
 ```
 
 ### Custom Configuration
 
 ```typescript
-await validate('user@example.com', {
+import { validate } from '@mailtester/core';
+
+await validate('user@gmail.com', {
+  preset: 'balanced',
   validators: {
-    regex: { enabled: true },
-    typo: { enabled: true },
-    disposable: { enabled: true },
-    mx: { enabled: true },
-    smtp: { enabled: false }
+    typo: { threshold: 0.9 },                        // keeps typo on (from the preset)
+    mx: { timeout: 3000, retries: 1 },               // DNS timeout per lookup
+    disposable: { customWhitelist: ['partner.com'] }
   },
-  earlyExit: true,   // Stop on first failure
-  timeout: 30000     // 30 second timeout
+  earlyExit: true    // Stop on first failure
 });
 ```
+
+Each validator takes `true`, `false` or an options object. An options object **without
+`enabled` keeps the preset's on/off state**; add `enabled: true` to switch a validator on.
 
 ### Configuration Options
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `preset` | string | — | Use preset config: `'strict'`, `'balanced'`, `'permissive'` |
-| `validators` | object | — | Enable/disable individual validators |
-| `earlyExit` | boolean | true | Stop validation on first failure |
-| `timeout` | number | — | Overall timeout in milliseconds |
+| `validators` | object | — | Enable/disable individual validators and set their options |
+| `earlyExit` | boolean | true | Stop validation on the first error (typo warnings never stop it) |
+| `timeout` | number | — | Overall timeout in ms — **not enforced before v1.3.0**; use `validators.mx.timeout` / `validators.smtp.timeout` |
+
+An invalid configuration throws `ConfigurationError` (`code: 'INVALID_CONFIG'`).
 
 ## Validators
 
-### Regex Validator
+| Validator | Checks | Network | Score points |
+|-----------|--------|---------|-------------:|
+| Regex | RFC 5322 format, lengths (local ≤ 64, domain ≤ 253), punycode TLDs | No | 20 |
+| Typo | Domain typos with suggestions (warning only) | No | 10 |
+| Disposable | ~167k domains + 399 wildcards ([`detect-disposable-email`](https://www.npmjs.com/package/detect-disposable-email)), brand patterns, your lists | No | 20 |
+| MX | MX records (A-record fallback), null MX | DNS | 20 |
+| SMTP | Mailbox existence via `RCPT TO` (port 25) | SMTP | 30 |
 
-Validates email format according to RFC 5322 standards.
+`score` is the sum of the points of the validators that ran and passed.
 
-```typescript
-// Enabled by default
-{ regex: { enabled: true } }
-```
+- **Regex:** Unicode (IDN) domains are not accepted in 1.x — pass the punycode form.
+- **Typo:** suggestions are full addresses: `user@gmaill.com` → `result.validators.typo.details.suggestion === 'user@gmail.com'`. A typo does not make an address invalid.
+- **Disposable:** allow exceptions with `customWhitelist`; block more with `customBlacklist`. See the [Changelog](./CHANGELOG.md) for the v1.2.0 migration notes.
+- **MX:** a domain with a null MX record (`MX 0 .`, RFC 7505) accepts no email and is invalid. **`example.com` is such a domain**, so `user@example.com` fails whenever the MX check runs.
+- **SMTP:** may be blocked by firewalls (port 25) or mail servers, and catch-all servers accept any address. Addresses with control characters or angle brackets are rejected before connecting.
 
-**Checks:**
-- Valid email format (local@domain)
-- Proper character usage
-- Domain structure
-- Internationalized domain names (IDN)
-
-### Typo Validator
-
-Detects common domain typos and suggests corrections.
-
-```typescript
-// Enabled by default
-{ typo: { enabled: true } }
-```
-
-**Examples:**
-- `gmaill.com` → suggests `gmail.com`
-- `yahooo.com` → suggests `yahoo.com`
-- `hotmal.com` → suggests `hotmail.com`
-
-### Disposable Validator
-
-Blocks temporary/disposable email services using
-[`detect-disposable-email`](https://www.npmjs.com/package/detect-disposable-email)
-(~167k exact domains + 399 wildcards, IDN-aware).
-
-```typescript
-// Enabled by default
-{
-  disposable: {
-    enabled: true,
-    customBlacklist: [],           // always block
-    customWhitelist: [],           // always allow (overrides list)
-    enablePatternDetection: true   // name heuristics
-  }
-}
-```
-
-**Blocks:**
-- 160,000+ known disposable domains (exact match)
-- Wildcard subdomains (e.g. `x.y.10mail.org`)
-- Pattern-based detection (`tempmail*`, `throwaway*`, …)
-- Your `customBlacklist`
-
-**Allow exceptions** with `customWhitelist` if a legitimate domain is flagged.
-
-See the full [Changelog](./CHANGELOG.md) for **v1.2.0** migration notes (Node 20+, stricter list, early-exit fix).
-
-### MX Validator
-
-Verifies domain has valid mail exchange servers.
-
-```typescript
-// Enabled by default
-{ mx: { enabled: true } }
-```
-
-**Checks:**
-- MX records exist
-- DNS resolution works
-- Fallback to A records
-
-### SMTP Validator
-
-Verifies mailbox exists by connecting to mail server.
-
-```typescript
-// Enabled by default (disable for speed)
-{ smtp: { enabled: true } }
-```
-
-**Checks:**
-- SMTP connection
-- RCPT TO verification
-- Mailbox existence
-
-> **Note:** SMTP validation may be blocked by some mail servers or firewalls. Consider using `balanced` preset if you experience timeouts.
+Details: [mailtester.alikazmi.dev/validators](https://mailtester.alikazmi.dev/validators)
 
 ## Rate Limiting
 
 Built-in rate limiting for bulk validation:
 
 ```typescript
+import { validateBulk } from '@mailtester/core';
+
+const emails = ['user1@gmail.com', 'user2@yahoo.com'];
+
 await validateBulk(emails, {
   rateLimit: {
     global: {
@@ -378,34 +354,41 @@ await validateBulk(emails, {
 });
 ```
 
+Emails over a limit are not delayed: they get `valid: false` and `reason: 'rate-limit'`.
+
 ## Error Handling
 
+`validate()` reports problems with the email in the result. Only an invalid configuration throws:
+
 ```typescript
-import { validate, ValidationError } from '@mailtester/core';
+import { validate, ConfigurationError } from '@mailtester/core';
 
 try {
-  const result = await validate('user@example.com');
-  
+  const result = await validate('user@gmail.com', { preset: 'balanced' });
+
   if (!result.valid) {
     console.log(`Invalid email: ${result.reason}`);
-    
+
     // Check specific validator errors
     if (result.validators.disposable?.error) {
       console.log('Disposable email detected');
     }
   }
 } catch (error) {
-  if (error instanceof ValidationError) {
-    console.log(`Validation error: ${error.code}`);
+  if (error instanceof ConfigurationError) {
+    console.log(`Bad configuration: ${error.message}`);
   }
 }
 ```
+
+Error codes: [mailtester.alikazmi.dev/api#error-codes](https://mailtester.alikazmi.dev/api#error-codes)
 
 ## TypeScript Support
 
 Full TypeScript support with strict mode:
 
 ```typescript
+import { validate } from '@mailtester/core';
 import type {
   ValidationResult,
   ValidatorResult,
@@ -414,13 +397,15 @@ import type {
   BulkValidationResult
 } from '@mailtester/core';
 
-// All types are exported
+// All types are exported; Config lists every validator option
 const config: Config = {
   preset: 'strict',
+  validators: { smtp: { enabled: false }, mx: { timeout: 3000 } },
   earlyExit: true
 };
 
-const result: ValidationResult = await validate('user@example.com', config);
+const result: ValidationResult = await validate('user@gmail.com', config);
+const mx: ValidatorResult | undefined = result.validators.mx;
 ```
 
 ## Performance
@@ -429,39 +414,56 @@ const result: ValidationResult = await validate('user@example.com', config);
 - **Bulk 100 emails:** < 5 seconds
 - **Package size:** ~25KB gzipped
 
+Measured numbers and how to reproduce them: [Benchmarks](https://mailtester.alikazmi.dev/benchmarks).
+
 ### Tips for Better Performance
 
 1. **Disable SMTP** for faster validation:
    ```typescript
-   await validate(email, { preset: 'balanced' });
+   import { validate } from '@mailtester/core';
+
+   await validate('user@gmail.com', { preset: 'balanced' });
    ```
 
 2. **Use bulk validation** for multiple emails:
    ```typescript
-   await validateBulk(emails, { concurrency: 20 });
+   import { validateBulk } from '@mailtester/core';
+
+   const emails = ['user1@gmail.com', 'user2@yahoo.com'];
+   await validateBulk(emails, { concurrency: 20, config: { preset: 'balanced' } });
    ```
 
 3. **Enable early exit** to stop on first failure:
    ```typescript
-   await validate(email, { earlyExit: true });
+   import { validate } from '@mailtester/core';
+
+   await validate('user@gmail.com', { preset: 'balanced', earlyExit: true });
    ```
 
 ## Examples
 
 ### Express.js Integration
 
+Keep the validation settings on the server — never pass request data into the configuration.
+
 ```typescript
 import express from 'express';
-import { validate } from '@mailtester/core';
+import { createValidator } from '@mailtester/core';
 
 const app = express();
 app.use(express.json());
 
+const validator = createValidator({ preset: 'balanced' });
+
 app.post('/api/validate-email', async (req, res) => {
-  const { email } = req.body;
-  
-  const result = await validate(email, { preset: 'balanced' });
-  
+  const email: unknown = req.body?.email;
+
+  if (typeof email !== 'string') {
+    return res.status(400).json({ error: 'email must be a string' });
+  }
+
+  const result = await validator.validate(email);
+
   res.json({
     valid: result.valid,
     score: result.score,
@@ -475,28 +477,19 @@ app.post('/api/validate-email', async (req, res) => {
 ```typescript
 import { validate } from '@mailtester/core';
 
-async function registerUser(email: string, password: string) {
+async function registerUser(email: string) {
   // Validate email first
-  const validation = await validate(email, {
-    validators: {
-      regex: { enabled: true },
-      typo: { enabled: true },
-      disposable: { enabled: true },
-      mx: { enabled: true },
-      smtp: { enabled: false }  // Skip for speed
-    }
-  });
-  
+  const validation = await validate(email, { preset: 'balanced' });
+
   if (!validation.valid) {
     throw new Error(`Invalid email: ${validation.reason}`);
   }
-  
-  // Check for typo suggestions
+
+  // A typo is only a warning: ask the user to confirm the suggestion
   if (validation.validators.typo?.details?.suggestion) {
-    // Optionally warn user about potential typo
-    console.log(`Did you mean: ${validation.validators.typo.details.suggestion}?`);
+    console.log(`Did you mean ${validation.validators.typo.details.suggestion}?`);
   }
-  
+
   // Proceed with registration...
 }
 ```
@@ -515,29 +508,34 @@ async function cleanEmailList(emails: string[]) {
       console.log(`Cleaning: ${percent}%`);
     }
   });
-  
+
   const validEmails = result.results
     .filter(r => r.valid)
     .map(r => r.email);
-  
+
   console.log(`Cleaned: ${validEmails.length}/${emails.length} valid`);
-  
+
   return validEmails;
 }
 ```
 
+More examples: [mailtester.alikazmi.dev/examples](https://mailtester.alikazmi.dev/examples)
+
 ## Contributing
 
-Contributions are welcome! Please read our [Contributing Guide](CONTRIBUTING.md) for details.
+Contributions are welcome! Open an issue or a pull request on
+[GitHub](https://github.com/kazmiali/mailtester).
 
 ```bash
 # Clone the repository
 git clone https://github.com/kazmiali/mailtester.git
+cd mailtester
 
-# Install dependencies
+# Install dependencies (Yarn 4 via Corepack)
+corepack enable
 yarn install
 
-# Run tests
+# Run tests (hermetic: no real network)
 yarn test
 
 # Build

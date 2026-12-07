@@ -65,13 +65,14 @@ const emails = [
 
 const result = await validateBulk(emails, {
   concurrency: 10,
+  config: { preset: 'balanced' }, // no SMTP — see Getting Started
   onProgress: (completed, total) => {
     console.log(`Progress: ${completed}/${total}`);
   }
 });
 
 console.log(`Valid: ${result.valid}/${result.total}`);
-// Output: "Valid: 2/3"
+// e.g. "Valid: 2/3" (mailinator.com is disposable)
 ```
 
 ## Why mailtester?
