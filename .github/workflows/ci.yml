@@ -141,15 +141,13 @@ jobs:
 
       - name: Check package.json exports (publint)
         working-directory: packages/core
-        run: yarn dlx publint@0.3.25 --pack npm
+        run: yarn dlx publint@0.3.25 --pack npm --strict
 
-      # PKG-1 (known issue): the "require" condition resolves to the ESM index.d.ts.
-      # Remove `--ignore-rules false-esm` once exports point require -> index.d.cts.
       - name: Check type resolution (are-the-types-wrong)
         working-directory: packages/core
         run: |
           npm pack --pack-destination "$RUNNER_TEMP"
-          yarn dlx -p @arethetypeswrong/cli@0.18.5 attw "$RUNNER_TEMP"/mailtester-core-*.tgz --ignore-rules false-esm
+          yarn dlx -p @arethetypeswrong/cli@0.18.5 attw "$RUNNER_TEMP"/mailtester-core-*.tgz
 
       - name: Pack smoke test (install tarball, ESM import, CJS require, TS consumers)
         working-directory: packages/core
