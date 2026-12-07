@@ -24,7 +24,7 @@ describe('BUG-1: STARTTLS detection', () => {
     await server.close();
   });
 
-  it.fails('sends STARTTLS when the server advertises it before the last EHLO line', async () => {
+  it('sends STARTTLS when the server advertises it before the last EHLO line', async () => {
     const validator = new SMTPValidator({
       enabled: true,
       port: server.port,

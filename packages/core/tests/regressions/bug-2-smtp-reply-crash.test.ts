@@ -66,7 +66,7 @@ describe('BUG-2a: SMTP reply parser must not throw from the socket data handler'
     return validator.validate('user@fake.test');
   }
 
-  it.fails('does not throw when a reply arrives split mid-line ("25" then "0 ...")', async () => {
+  it('does not throw when a reply arrives split mid-line ("25" then "0 ...")', async () => {
     const pending = startValidation();
     const socket = await waitForGreetingReader();
     try {
@@ -77,7 +77,7 @@ describe('BUG-2a: SMTP reply parser must not throw from the socket data handler'
     }
   });
 
-  it.fails('does not throw on a malformed reply line', async () => {
+  it('does not throw on a malformed reply line', async () => {
     const pending = startValidation();
     const socket = await waitForGreetingReader();
     try {

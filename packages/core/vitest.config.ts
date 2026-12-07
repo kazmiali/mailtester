@@ -1,9 +1,14 @@
 import { defineConfig } from 'vitest/config';
+import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, resolve } from 'path';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
+
+const pkg = JSON.parse(readFileSync(resolve(__dirname, 'package.json'), 'utf8')) as {
+  version: string;
+};
 
 // `vitest run --mode live` (yarn test:live) runs the real-network suites without the
 // hermetic DNS/network fakes. The default run never touches the network.
@@ -11,6 +16,11 @@ export default defineConfig(({ mode }) => {
   const live = mode === 'live';
 
   return {
+    // Same version injection as the tsup build (src/version.ts)
+    define: {
+      __MAILTESTER_VERSION__: JSON.stringify(pkg.version),
+    },
+
     test: {
       // Test environment
       environment: 'node',

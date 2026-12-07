@@ -28,7 +28,9 @@ export interface RegexValidatorConfig {
   allowIPDomain?: boolean;
   /**
    * Allow comments in email (RFC 5322 feature, rarely used)
-   * Only applies in strict mode
+   * Only applies in strict mode.
+   *
+   * **Not implemented in 1.x** — the value is accepted but has no effect.
    * @default false
    */
   allowComments?: boolean;
@@ -58,17 +60,28 @@ export class RegexValidator extends BaseValidator {
   // Domain patterns
   private static readonly DOMAIN_LABEL = '[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?';
   private static readonly DOMAIN = `${RegexValidator.DOMAIN_LABEL}(?:\\.${RegexValidator.DOMAIN_LABEL})*`;
-  private static readonly TLD = '[a-zA-Z]{2,}';
+  // Alphabetic TLD, or an internationalized TLD in punycode (e.g. "xn--p1ai")
+  private static readonly TLD = '(?:[a-zA-Z]{2,}|xn--[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)';
 
   // IP address patterns (IPv4 and IPv6)
   private static readonly IPV4 =
     '(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)(?:\\.(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)){3}';
   private static readonly IPV6 = '\\[(?:[0-9a-fA-F]{0,4}:){7}[0-9a-fA-F]{0,4}\\]';
 
-  // Length constraints from RFC 5321
+  // Length constraints from RFC 5321 / RFC 1035
   private static readonly MAX_LOCAL_LENGTH = 64;
-  private static readonly MAX_DOMAIN_LENGTH = 255;
-  private static readonly MAX_EMAIL_LENGTH = 320; // 64 + 1 (@) + 255
+  private static readonly MAX_DOMAIN_LENGTH = 253; // longest domain name in text form
+  private static readonly MAX_EMAIL_LENGTH = 320; // unchanged overall cap (64 + 1 + 255)
+
+  // Compiled once (not per call)
+  private static readonly LOCAL_STRICT_REGEX = new RegExp(`^${RegexValidator.LOCAL_PART_STRICT}$`);
+  private static readonly LOCAL_LOOSE_REGEX = new RegExp(`^${RegexValidator.LOCAL_PART_LOOSE}$`);
+  private static readonly DOMAIN_REGEX = new RegExp(
+    `^${RegexValidator.DOMAIN}\\.${RegexValidator.TLD}$`,
+    'i'
+  );
+  private static readonly IPV4_REGEX = new RegExp(`^${RegexValidator.IPV4}$`);
+  private static readonly IPV6_REGEX = new RegExp(`^${RegexValidator.IPV6}$`);
 
   constructor(config?: RegexValidatorConfig) {
     super('regex', { enabled: config?.enabled ?? true });
@@ -183,9 +196,8 @@ export class RegexValidator extends BaseValidator {
     }
 
     // Validate based on mode
-    const pattern =
-      this.mode === 'strict' ? RegexValidator.LOCAL_PART_STRICT : RegexValidator.LOCAL_PART_LOOSE;
-    const regex = new RegExp(`^${pattern}$`);
+    const regex =
+      this.mode === 'strict' ? RegexValidator.LOCAL_STRICT_REGEX : RegexValidator.LOCAL_LOOSE_REGEX;
 
     if (!regex.test(local)) {
       throw new ValidationError(
@@ -259,10 +271,7 @@ export class RegexValidator extends BaseValidator {
     }
 
     // Validate domain format
-    const domainPattern = `^${RegexValidator.DOMAIN}\\.${RegexValidator.TLD}$`;
-    const domainRegex = new RegExp(domainPattern, 'i');
-
-    if (!domainRegex.test(domain)) {
+    if (!RegexValidator.DOMAIN_REGEX.test(domain)) {
       throw new ValidationError(
         'Domain contains invalid characters or format',
         ErrorCode.REGEX_INVALID_FORMAT,
@@ -288,14 +297,12 @@ export class RegexValidator extends BaseValidator {
    */
   private isIPAddress(domain: string): boolean {
     // IPv4
-    const ipv4Regex = new RegExp(`^${RegexValidator.IPV4}$`);
-    if (ipv4Regex.test(domain)) {
+    if (RegexValidator.IPV4_REGEX.test(domain)) {
       return true;
     }
 
     // IPv6 (with brackets)
-    const ipv6Regex = new RegExp(`^${RegexValidator.IPV6}$`);
-    if (ipv6Regex.test(domain)) {
+    if (RegexValidator.IPV6_REGEX.test(domain)) {
       return true;
     }
 

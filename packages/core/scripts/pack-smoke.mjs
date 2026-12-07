@@ -28,10 +28,8 @@ const repoRoot = fileURLToPath(new URL('../../..', import.meta.url));
 const tsc = join(repoRoot, 'node_modules', 'typescript', 'bin', 'tsc');
 const typeRoots = join(repoRoot, 'node_modules', '@types');
 
-const KNOWN_ISSUES = {
-  'typescript (node16, from CJS)':
-    'PKG-1: exports has a single "types" entry (ESM index.d.ts) for both import and require',
-};
+// Known packaging issues, as { 'check name': 'reason' }. Empty: every check must pass.
+const KNOWN_ISSUES = {};
 
 const RUNTIME_CHECK = `
 const ok = await validate('user@example.com', { preset: 'permissive' });

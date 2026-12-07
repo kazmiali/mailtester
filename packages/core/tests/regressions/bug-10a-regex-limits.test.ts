@@ -23,12 +23,12 @@ function domainOfLength(length: number): string {
 describe('BUG-10a: regex limits', () => {
   const validator = new RegexValidator();
 
-  it.fails('accepts an internationalized (punycode) TLD', async () => {
+  it('accepts an internationalized (punycode) TLD', async () => {
     const result = await validator.validate('user@example.xn--p1ai');
     expect(result.valid).toBe(true);
   });
 
-  it.fails('rejects a domain longer than 253 characters', async () => {
+  it('rejects a domain longer than 253 characters', async () => {
     const result = await validator.validate(`u@${domainOfLength(254)}`);
     expect(result.valid).toBe(false);
   });

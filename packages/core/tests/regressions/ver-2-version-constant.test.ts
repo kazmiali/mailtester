@@ -11,7 +11,7 @@ import pkg from '../../package.json';
 import { VERSION } from '../../src/index';
 
 describe('VER-2: VERSION constant', () => {
-  it.fails('matches the version in package.json', () => {
+  it('matches the version in package.json', () => {
     expect(VERSION).toBe(pkg.version);
   });
 });

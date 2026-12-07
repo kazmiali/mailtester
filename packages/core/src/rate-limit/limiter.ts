@@ -169,11 +169,12 @@ export class RateLimiter {
    * @returns Domain name or null if invalid
    */
   private extractDomain(email: string): string | null {
-    const parts = email.split('@');
-    if (parts.length !== 2) {
+    // The domain follows the last '@' (a quoted local part may itself contain '@')
+    const atIndex = email.lastIndexOf('@');
+    if (atIndex === -1) {
       return null;
     }
-    return parts[1]?.toLowerCase() || null;
+    return email.slice(atIndex + 1).toLowerCase() || null;
   }
 
   /**

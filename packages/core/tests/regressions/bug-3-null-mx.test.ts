@@ -12,7 +12,7 @@ import { SMTPValidator } from '../../src/validators/smtp';
 import { getDnsCalls, setDnsRecords } from '../support/fake-dns';
 
 describe('BUG-3: null MX', () => {
-  it.fails('reports a null MX (exchange "") as MX_NOT_FOUND', async () => {
+  it('reports a null MX (exchange "") as MX_NOT_FOUND', async () => {
     setDnsRecords({ 'nullmx.test': { mx: [{ priority: 0, exchange: '' }], a: ['192.0.2.1'] } });
 
     const result = await new MXValidator({ retries: 0 }).validate('user@nullmx.test');
@@ -21,7 +21,7 @@ describe('BUG-3: null MX', () => {
     expect(result.error?.code).toBe(ErrorCode.MX_NOT_FOUND);
   });
 
-  it.fails('reports a null MX written as "." as MX_NOT_FOUND', async () => {
+  it('reports a null MX written as "." as MX_NOT_FOUND', async () => {
     setDnsRecords({ 'nullmx.test': { mx: [{ priority: 0, exchange: '.' }], a: ['192.0.2.1'] } });
 
     const result = await new MXValidator({ retries: 0 }).validate('user@nullmx.test');
@@ -30,7 +30,7 @@ describe('BUG-3: null MX', () => {
     expect(result.error?.code).toBe(ErrorCode.MX_NOT_FOUND);
   });
 
-  it.fails('SMTP check reports MX_NOT_FOUND for a null MX written as "."', async () => {
+  it('SMTP check reports MX_NOT_FOUND for a null MX written as "."', async () => {
     setDnsRecords({ 'nullmx.test': { mx: [{ priority: 0, exchange: '.' }] } });
 
     const result = await new SMTPValidator({ enabled: true, timeout: 500, retries: 0 }).validate(
@@ -56,5 +56,30 @@ describe('BUG-3: null MX', () => {
     );
 
     expect(result.error?.code).toBe(ErrorCode.MX_NOT_FOUND);
+  });
+
+  it('ignores a stray null MX next to real MX hosts', async () => {
+    setDnsRecords({
+      'mixed.test': {
+        mx: [
+          { priority: 0, exchange: '.' },
+          { priority: 10, exchange: 'mx.mixed.test' },
+        ],
+      },
+    });
+
+    const result = await new MXValidator({ retries: 0 }).validate('user@mixed.test');
+
+    expect(result.valid).toBe(true);
+    expect(result.details?.mxRecords).toEqual([{ priority: 10, exchange: 'mx.mixed.test' }]);
+  });
+
+  it('marks the result as a null MX', async () => {
+    setDnsRecords({ 'nullmx.test': { mx: [{ priority: 0, exchange: '' }] } });
+
+    const result = await new MXValidator({ retries: 0 }).validate('user@nullmx.test');
+
+    expect(result.error?.details).toMatchObject({ domain: 'nullmx.test', nullMx: true });
+    expect(result.error?.message).toContain('does not accept email');
   });
 });

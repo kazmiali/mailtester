@@ -8,11 +8,17 @@
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js",
-      "require": "./dist/index.cjs"
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
     }
   },
+  "sideEffects": false,
   "files": [
     "dist/*.js",
     "dist/*.cjs",
@@ -31,7 +37,7 @@
     "bench": "vitest bench --run",
     "bench:size": "node bench/size.mjs",
     "smoke:pack": "node scripts/pack-smoke.mjs",
-    "lint": "eslint src tests bench --ext .ts",
+    "lint": "eslint src tests bench --ext .ts --max-warnings 0",
     "lint:fix": "eslint src tests bench --ext .ts --fix",
     "format": "prettier --write \"src/**/*.ts\" \"tests/**/*.ts\" \"bench/**/*.ts\"",
     "format:check": "prettier --check \"src/**/*.ts\" \"tests/**/*.ts\" \"bench/**/*.ts\"",
@@ -60,7 +66,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/kazmiali/mailtester.git",
+    "url": "git+https://github.com/kazmiali/mailtester.git",
     "directory": "packages/core"
   },
   "bugs": {

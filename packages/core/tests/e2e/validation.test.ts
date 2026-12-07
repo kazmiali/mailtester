@@ -34,12 +34,13 @@ describe('E2E Validation - Full Pipeline', () => {
     });
 
     it('should validate valid email with default configuration', async () => {
-      const result = await validate('user@example.com', {
+      // gmail.com: example.com publishes a null MX (accepts no email), so it is not a valid mailbox
+      const result = await validate('user@gmail.com', {
         validators: { smtp: { enabled: false } }, // Disable SMTP for speed in tests
       });
 
       expect(result.valid).toBe(true);
-      expect(result.email).toBe('user@example.com');
+      expect(result.email).toBe('user@gmail.com');
       expect(result.score).toBeGreaterThanOrEqual(0);
       expect(result.score).toBeLessThanOrEqual(100);
       expect(result.validators.regex).toBeDefined();
@@ -116,9 +117,29 @@ describe('E2E Validation - Full Pipeline', () => {
       expect(result.valid).toBe(false);
       expect(result.validators.regex).toBeDefined();
       expect(result.validators.regex?.valid).toBe(false);
-      // All validators should run even if regex fails
+      // Offline validators still run after a format failure...
       expect(result.validators.typo).toBeDefined();
       expect(result.validators.disposable).toBeDefined();
+      // ...but an invalid address is never sent to DNS or a mail server
+      expect(result.validators.mx).toBeUndefined();
+    });
+
+    it('should run every validator for a well-formed address when earlyExit is disabled', async () => {
+      const validator = createValidator({
+        earlyExit: false,
+        validators: {
+          regex: { enabled: true },
+          typo: { enabled: true },
+          disposable: { enabled: true },
+          mx: { enabled: true },
+          smtp: { enabled: false },
+        },
+      });
+
+      const result = await validator.validate('user@mailinator.com');
+
+      expect(result.valid).toBe(false);
+      expect(result.validators.disposable?.valid).toBe(false);
       expect(result.validators.mx).toBeDefined();
     });
 
@@ -434,8 +455,8 @@ describe('E2E Validation - Full Pipeline', () => {
       expect(result1).toBeDefined();
       expect(typeof result1.valid).toBe('boolean');
 
-      // Email with special characters
-      const specialEmail = 'user+tag@example.com';
+      // Email with special characters (example.com has a null MX, so use a domain with MX)
+      const specialEmail = 'user+tag@gmail.com';
       const result2 = await validate(specialEmail, {
         validators: { smtp: { enabled: false } }, // Disable SMTP for speed in tests
       });

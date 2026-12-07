@@ -9,8 +9,9 @@
 
 import type { Config } from '../config/config';
 import type { ValidationResult } from '../types';
-import { validate } from '../index';
+import { validate } from '../api';
 import { getLogger } from '../utils/logger';
+import { maskEmail } from '../utils/mask-email';
 import { RateLimiter, type RateLimiterOptions } from '../rate-limit/limiter';
 
 const logger = getLogger();
@@ -75,8 +76,6 @@ export interface BulkValidationResult {
  * ```
  */
 export class BulkProcessor {
-  private rateLimiter: RateLimiter | null = null;
-
   /**
    * Process multiple email addresses concurrently
    *
@@ -91,10 +90,8 @@ export class BulkProcessor {
     const startTime = Date.now();
     const { concurrency = 10, continueOnError = true, onProgress, config, rateLimit } = options;
 
-    // Initialize rate limiter if configured
-    if (rateLimit) {
-      this.rateLimiter = new RateLimiter(rateLimit);
-    }
+    // Rate limiter for this call only (a later call without `rateLimit` is not throttled)
+    const rateLimiter = rateLimit ? new RateLimiter(rateLimit) : null;
 
     // Validate inputs
     if (!Array.isArray(emails)) {
@@ -134,8 +131,8 @@ export class BulkProcessor {
 
         try {
           // Check rate limit before validation
-          if (this.rateLimiter) {
-            const rateLimitCheck = await this.rateLimiter.check(email);
+          if (rateLimiter) {
+            const rateLimitCheck = await rateLimiter.check(email);
 
             if (!rateLimitCheck.allowed) {
               // Rate limit exceeded
@@ -161,7 +158,7 @@ export class BulkProcessor {
 
               if (continueOnError) {
                 logger.warn(
-                  `Rate limit exceeded for ${email}. Wait ${rateLimitCheck.waitTime}s before retrying.`
+                  `Rate limit exceeded for ${maskEmail(email)}. Wait ${rateLimitCheck.waitTime}s before retrying.`
                 );
                 return errorResult;
               }
@@ -209,7 +206,7 @@ export class BulkProcessor {
           }
 
           if (continueOnError) {
-            logger.warn(`Error validating ${email}:`, error);
+            logger.warn(`Error validating ${maskEmail(email)}:`, error);
             return errorResult;
           }
 

@@ -97,34 +97,39 @@ export const validatorResultSchema = new Schema<ValidatorResult>((value) => {
 });
 
 /**
+ * A validator options object as accepted in a config: `enabled` is optional (when omitted, the
+ * preset's on/off state is kept) and validator-specific options are passed through.
+ */
+export type ValidatorConfigInput = Partial<ValidatorConfig> & Record<string, unknown>;
+
+/**
  * Schema for validator configuration
  */
-export const validatorConfigSchema = new Schema<ValidatorConfig>((value) => {
+export const validatorConfigSchema = new Schema<ValidatorConfigInput>((value) => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return { success: false, error: { message: 'Expected object' } };
   }
   const obj = value as Record<string, unknown>;
-  if (!('enabled' in obj)) {
-    return { success: false, error: { message: 'Missing required field: enabled' } };
+  if (obj.enabled !== undefined) {
+    const enabledResult = validateBoolean(obj.enabled);
+    if (!enabledResult.success) {
+      return enabledResult;
+    }
   }
-  const enabledResult = validateBoolean(obj.enabled);
-  if (!enabledResult.success) {
-    return enabledResult;
-  }
-  return { success: true, data: { enabled: enabledResult.data } };
+  return { success: true, data: { ...obj } as ValidatorConfigInput };
 });
 
 /**
  * Schema for validator options (validators can be boolean or config object)
  */
 const validatorOptionsConfigSchema = new Schema<
-  Record<string, ValidatorConfig | boolean | undefined>
+  Record<string, ValidatorConfigInput | boolean | undefined>
 >((value) => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return { success: false, error: { message: 'Expected object' } };
   }
 
-  const result: Record<string, ValidatorConfig | boolean | undefined> = {};
+  const result: Record<string, ValidatorConfigInput | boolean | undefined> = {};
   const errors: string[] = [];
 
   for (const [key, val] of Object.entries(value)) {
@@ -154,7 +159,7 @@ const validatorOptionsConfigSchema = new Schema<
  */
 export const validatorOptionsSchema = new Schema<{
   email: string;
-  validators?: Record<string, ValidatorConfig | boolean | undefined>;
+  validators?: Record<string, ValidatorConfigInput | boolean | undefined>;
   earlyExit?: boolean;
   timeout?: number;
 }>((value) => {
@@ -173,7 +178,7 @@ export const validatorOptionsSchema = new Schema<{
   );
   return result as ValidationResult<{
     email: string;
-    validators?: Record<string, ValidatorConfig | boolean | undefined>;
+    validators?: Record<string, ValidatorConfigInput | boolean | undefined>;
     earlyExit?: boolean;
     timeout?: number;
   }>;
@@ -268,7 +273,7 @@ export const presetSchema = new Schema<'strict' | 'balanced' | 'permissive'>((va
  */
 export const configSchema = new Schema<{
   preset?: 'strict' | 'balanced' | 'permissive';
-  validators?: Record<string, ValidatorConfig | boolean | undefined>;
+  validators?: Record<string, ValidatorConfigInput | boolean | undefined>;
   earlyExit?: boolean;
   timeout?: number;
 }>((value) => {
@@ -287,7 +292,7 @@ export const configSchema = new Schema<{
   );
   return result as ValidationResult<{
     preset?: 'strict' | 'balanced' | 'permissive';
-    validators?: Record<string, ValidatorConfig | boolean | undefined>;
+    validators?: Record<string, ValidatorConfigInput | boolean | undefined>;
     earlyExit?: boolean;
     timeout?: number;
   }>;

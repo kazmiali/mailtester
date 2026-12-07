@@ -21,7 +21,7 @@ describe('SEC-2: network checks after a format failure', () => {
     await server.close();
   });
 
-  it.fails('skips the MX lookup when the format check failed (earlyExit: false)', async () => {
+  it('skips the MX lookup when the format check failed (earlyExit: false)', async () => {
     const validator = createValidator({
       earlyExit: false,
       validators: { regex: true, typo: false, disposable: false, mx: true, smtp: false },
@@ -34,12 +34,16 @@ describe('SEC-2: network checks after a format failure', () => {
     expect(getDnsCalls()).toHaveLength(0);
   });
 
-  it.fails('opens no SMTP connection when the format check failed (earlyExit: false)', async () => {
-    // Built as a variable: the public Config type does not accept SMTP options yet (API-1).
-    const smtp = { enabled: true, port: server.port, timeout: 1000, retries: 0 };
+  it('opens no SMTP connection when the format check failed (earlyExit: false)', async () => {
     const validator = createValidator({
       earlyExit: false,
-      validators: { regex: true, typo: false, disposable: false, mx: false, smtp },
+      validators: {
+        regex: true,
+        typo: false,
+        disposable: false,
+        mx: false,
+        smtp: { enabled: true, port: server.port, timeout: 1000, retries: 0 },
+      },
     });
 
     const result = await validator.validate('not an email@inject.test');

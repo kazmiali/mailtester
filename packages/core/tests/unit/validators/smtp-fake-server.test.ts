@@ -150,6 +150,7 @@ describe('SMTPValidator (fake SMTP server)', () => {
         'EHLO mailtester.local',
         'MAIL FROM:<verify@mailtester.local>',
         'RCPT TO:<user@fake.test>',
+        'QUIT',
       ]);
     });
 

@@ -9,16 +9,23 @@
 
 import type { ValidationContext } from './context';
 import type { ValidationResult } from './types';
-import { RegexValidator, type RegexValidatorConfig } from './validators/regex';
-import { TypoValidator, type TypoValidatorConfig } from './validators/typo';
-import { DisposableValidator, type DisposableValidatorConfig } from './validators/disposable';
-import { MXValidator, type MXValidatorConfig } from './validators/mx';
-import { SMTPValidator, type SMTPValidatorConfig } from './validators/smtp';
+import { RegexValidator } from './validators/regex';
+import { TypoValidator } from './validators/typo';
+import { DisposableValidator } from './validators/disposable';
+import { MXValidator } from './validators/mx';
+import { SMTPValidator } from './validators/smtp';
 import { BaseValidator } from './validators/base';
 import { getLogger } from './utils/logger';
+import { maskEmail } from './utils/mask-email';
 import { ResultFormatter } from './output/formatter';
 
 const logger = getLogger();
+
+/**
+ * Validators that contact the network (DNS / mail servers).
+ * They never run for an address that failed the format check.
+ */
+const NETWORK_VALIDATORS: ReadonlySet<string> = new Set(['mx', 'smtp']);
 
 /**
  * Validation Orchestrator
@@ -50,6 +57,8 @@ export class ValidationOrchestrator {
    * 5. SMTP validator (mailbox existence check)
    *
    * Stops early if `earlyExit` is enabled and a validator fails.
+   * Network validators (MX, SMTP) never run for an address that failed the format check,
+   * even with `earlyExit: false`.
    *
    * @param context - Validation context with email and configuration
    * @returns Final validation result with aggregated validator results
@@ -57,13 +66,13 @@ export class ValidationOrchestrator {
   async validate(context: ValidationContext): Promise<ValidationResult> {
     const { email, config } = context;
 
-    logger.debug(`Starting validation for: ${email}`);
+    logger.debug(`Starting validation for: ${maskEmail(email)}`);
 
     // Create validator instances
     const validators = this.createValidators(config);
 
     // Run validators in sequence
-    const validatorOrder: Array<keyof typeof validators> = [
+    const validatorOrder: Array<'regex' | 'typo' | 'disposable' | 'mx' | 'smtp'> = [
       'regex',
       'typo',
       'disposable',
@@ -77,6 +86,12 @@ export class ValidationOrchestrator {
       // Skip if validator doesn't exist or is disabled
       if (!validator || !validator.isEnabled()) {
         logger.debug(`Skipping ${validatorName} validator (disabled or not found)`);
+        continue;
+      }
+
+      // Never send an address with an invalid format to DNS or a mail server
+      if (NETWORK_VALIDATORS.has(validatorName) && context.results.regex?.valid === false) {
+        logger.debug(`Skipping ${validatorName} validator (email format is invalid)`);
         continue;
       }
 
@@ -139,32 +154,30 @@ export class ValidationOrchestrator {
 
     // Create regex validator
     if (config.validators.regex?.enabled) {
-      validators.regex = new RegexValidator(config.validators.regex as RegexValidatorConfig);
+      validators.regex = new RegexValidator(config.validators.regex);
     }
 
     // Create typo validator
     if (config.validators.typo?.enabled) {
-      validators.typo = new TypoValidator(config.validators.typo as TypoValidatorConfig);
+      validators.typo = new TypoValidator(config.validators.typo);
     }
 
     // Create disposable validator
     if (config.validators.disposable?.enabled) {
-      validators.disposable = new DisposableValidator(
-        config.validators.disposable as DisposableValidatorConfig
-      );
+      validators.disposable = new DisposableValidator(config.validators.disposable);
     }
 
     // Create MX validator
     if (config.validators.mx?.enabled) {
-      validators.mx = new MXValidator(config.validators.mx as MXValidatorConfig);
+      validators.mx = new MXValidator(config.validators.mx);
     }
 
     // Create SMTP validator
     if (config.validators.smtp?.enabled) {
-      validators.smtp = new SMTPValidator(config.validators.smtp as SMTPValidatorConfig);
+      validators.smtp = new SMTPValidator(config.validators.smtp);
     }
 
-    // Create custom validators (if any)
+    // Custom validator entries are accepted in the config but not run in 1.x
     for (const [key, validatorConfig] of Object.entries(config.validators)) {
       if (
         !['regex', 'typo', 'disposable', 'mx', 'smtp'].includes(key) &&
