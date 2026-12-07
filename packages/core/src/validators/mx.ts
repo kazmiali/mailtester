@@ -8,7 +8,14 @@
 import { BaseValidator } from './base';
 import type { ValidatorResult } from '../types';
 import { ValidationError, NetworkError, ErrorCode } from '../errors/errors';
-import * as dns from 'dns';
+import {
+  isDnsNotFoundError,
+  isDnsTimeoutError,
+  isNullMxExchange,
+  resolve4,
+  resolveMx,
+  type MxRecord,
+} from '../utils/dns';
 
 /**
  * Configuration options for MXValidator
@@ -26,7 +33,9 @@ export interface MXValidatorConfig {
    */
   retries?: number;
   /**
-   * Custom DNS servers to use (not implemented in v1.0, uses system DNS)
+   * Custom DNS servers to use.
+   *
+   * **Not implemented in 1.x** — the value is accepted but ignored; the system resolver is used.
    * @default []
    */
   dnsServers?: string[];
@@ -40,10 +49,7 @@ export interface MXValidatorConfig {
 /**
  * MX record structure
  */
-interface MXRecord {
-  priority: number;
-  exchange: string;
-}
+type MXRecord = MxRecord;
 
 /**
  * A record structure
@@ -60,6 +66,8 @@ interface DNSResult {
   aRecords: ARecord[];
   hasMX: boolean;
   hasA: boolean;
+  /** The domain publishes a null MX (RFC 7505): it explicitly accepts no email */
+  nullMx: boolean;
   quality: number; // 0-100 quality score
 }
 
@@ -71,43 +79,28 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
- * Resolve MX records with retry logic and exponential backoff
+ * Run a DNS lookup with timeout, retries and exponential backoff.
+ * "Not found" answers (ENOTFOUND / ENODATA) are final and are not retried.
  *
- * @param domain - Domain to lookup
+ * @param lookup - Function that performs one lookup attempt with the given timeout
  * @param retries - Number of retry attempts
- * @param timeout - Timeout in milliseconds
- * @returns MX records array
+ * @param timeout - Timeout per attempt in milliseconds
  */
-async function resolveMXWithRetry(
-  domain: string,
-  retries: number = 2,
-  timeout: number = 5000
-): Promise<MXRecord[]> {
-  const resolver = dns.promises;
+async function lookupWithRetry<T>(
+  lookup: (timeout: number) => Promise<T>,
+  retries: number,
+  timeout: number
+): Promise<T> {
   let lastError: Error | null = null;
 
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      // Create a promise that rejects on timeout
-      const timeoutPromise = new Promise<never>((_, reject) => {
-        setTimeout(() => reject(new Error('DNS lookup timeout')), timeout);
-      });
-
-      // Race between DNS lookup and timeout
-      const mxRecords = await Promise.race([resolver.resolveMx(domain), timeoutPromise]);
-
-      // Sort by priority (lower priority = higher preference)
-      return mxRecords
-        .map((record) => ({
-          priority: record.priority,
-          exchange: record.exchange,
-        }))
-        .sort((a, b) => a.priority - b.priority);
+      return await lookup(timeout);
     } catch (error) {
       lastError = error instanceof Error ? error : new Error(String(error));
 
-      // Don't retry on certain errors (e.g., NXDOMAIN)
-      if (lastError.message.includes('ENOTFOUND') || lastError.message.includes('NXDOMAIN')) {
+      // Don't retry answers that cannot change (NXDOMAIN / no such record)
+      if (isDnsNotFoundError(lastError)) {
         throw lastError;
       }
 
@@ -121,6 +114,30 @@ async function resolveMXWithRetry(
 
   // All retries exhausted
   throw lastError || new Error('DNS lookup failed after retries');
+}
+
+/**
+ * Resolve MX records with retry logic and exponential backoff
+ *
+ * @param domain - Domain to lookup
+ * @param retries - Number of retry attempts
+ * @param timeout - Timeout in milliseconds
+ * @returns MX records sorted by priority (lowest first)
+ */
+async function resolveMXWithRetry(
+  domain: string,
+  retries: number = 2,
+  timeout: number = 5000
+): Promise<MXRecord[]> {
+  const mxRecords = await lookupWithRetry((ms) => resolveMx(domain, ms), retries, timeout);
+
+  // Sort by priority (lower priority = higher preference)
+  return mxRecords
+    .map((record) => ({
+      priority: record.priority,
+      exchange: record.exchange,
+    }))
+    .sort((a, b) => a.priority - b.priority);
 }
 
 /**
@@ -136,38 +153,8 @@ async function resolveAWithRetry(
   retries: number = 2,
   timeout: number = 5000
 ): Promise<ARecord[]> {
-  const resolver = dns.promises;
-  let lastError: Error | null = null;
-
-  for (let attempt = 0; attempt <= retries; attempt++) {
-    try {
-      // Create a promise that rejects on timeout
-      const timeoutPromise = new Promise<never>((_, reject) => {
-        setTimeout(() => reject(new Error('DNS lookup timeout')), timeout);
-      });
-
-      // Race between DNS lookup and timeout
-      const addresses = await Promise.race([resolver.resolve4(domain), timeoutPromise]);
-
-      return addresses.map((address) => ({ address }));
-    } catch (error) {
-      lastError = error instanceof Error ? error : new Error(String(error));
-
-      // Don't retry on certain errors (e.g., NXDOMAIN)
-      if (lastError.message.includes('ENOTFOUND') || lastError.message.includes('NXDOMAIN')) {
-        throw lastError;
-      }
-
-      // If this is not the last attempt, wait with exponential backoff
-      if (attempt < retries) {
-        const delay = Math.min(1000 * Math.pow(2, attempt), 5000); // Max 5 seconds
-        await sleep(delay);
-      }
-    }
-  }
-
-  // All retries exhausted
-  throw lastError || new Error('DNS lookup failed after retries');
+  const addresses = await lookupWithRetry((ms) => resolve4(domain, ms), retries, timeout);
+  return addresses.map((address) => ({ address }));
 }
 
 /**
@@ -223,7 +210,14 @@ async function performDNSLookup(domain: string, config: MXValidatorConfig): Prom
 
   // Try MX lookup first
   try {
-    mxRecords = await resolveMXWithRetry(domain, retries, timeout);
+    const records = await resolveMXWithRetry(domain, retries, timeout);
+    mxRecords = records.filter((record) => !isNullMxExchange(record.exchange));
+
+    // Null MX (RFC 7505): the domain explicitly accepts no email — no A-record fallback
+    if (records.length > 0 && mxRecords.length === 0) {
+      return { mxRecords: [], aRecords: [], hasMX: false, hasA: false, nullMx: true, quality: 0 };
+    }
+
     hasMX = mxRecords.length > 0;
   } catch (error) {
     // MX lookup failed, will try A record fallback if enabled
@@ -253,6 +247,7 @@ async function performDNSLookup(domain: string, config: MXValidatorConfig): Prom
     aRecords,
     hasMX,
     hasA,
+    nullMx: false,
     quality,
   };
 }
@@ -322,6 +317,22 @@ export class MXValidator extends BaseValidator {
         fallbackToA: this.fallbackToA,
       });
 
+      if (dnsResult.nullMx) {
+        return this.createErrorResult(
+          new ValidationError(
+            `Domain ${domain} does not accept email (null MX record)`,
+            ErrorCode.MX_NOT_FOUND,
+            this.name,
+            {
+              domain,
+              nullMx: true,
+              mxRecords: [],
+              aRecords: [],
+            }
+          )
+        );
+      }
+
       // Check if we have MX or A records
       if (!dnsResult.hasMX && !dnsResult.hasA) {
         return this.createErrorResult(
@@ -360,12 +371,8 @@ export class MXValidator extends BaseValidator {
       // Convert DNS errors to appropriate error type
       const errorMessage = error instanceof Error ? error.message : 'DNS lookup failed';
 
-      // Check for NXDOMAIN/ENOTFOUND errors (domain doesn't exist)
-      if (
-        errorMessage.includes('ENOTFOUND') ||
-        errorMessage.includes('NXDOMAIN') ||
-        errorMessage.includes('not found')
-      ) {
+      // Domain or record does not exist (ENOTFOUND / ENODATA)
+      if (isDnsNotFoundError(error)) {
         return this.createErrorResult(
           new ValidationError(
             `No MX or A records found for domain ${domain}`,
@@ -380,7 +387,7 @@ export class MXValidator extends BaseValidator {
       }
 
       // Check for timeout errors
-      if (errorMessage.includes('timeout')) {
+      if (isDnsTimeoutError(error)) {
         return this.createErrorResult(
           new NetworkError(`DNS lookup timed out for domain ${domain}`, this.name, {
             domain,

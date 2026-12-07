@@ -7,9 +7,17 @@
 
 import { BaseValidator } from './base';
 import type { ValidatorResult } from '../types';
-import { ValidationError, NetworkError, TimeoutError, ErrorCode } from '../errors/errors';
+import {
+  ValidationError,
+  ConfigurationError,
+  NetworkError,
+  TimeoutError,
+  ErrorCode,
+} from '../errors/errors';
+import { isDnsTimeoutError, isNullMxExchange, resolve4, resolveMx } from '../utils/dns';
 import * as net from 'net';
 import * as tls from 'tls';
+import { StringDecoder } from 'string_decoder';
 
 /**
  * Configuration options for SMTPValidator
@@ -27,7 +35,8 @@ export interface SMTPValidatorConfig {
    */
   retries?: number;
   /**
-   * Sender email address for MAIL FROM command
+   * Sender email address for MAIL FROM command.
+   * Must not contain control characters (CR, LF, NUL, ...) or angle brackets.
    * @default 'verify@mailtester.local'
    */
   sender?: string;
@@ -49,12 +58,54 @@ export interface SMTPValidatorConfig {
 }
 
 /**
+ * Host name sent with EHLO/HELO
+ */
+const HELO_HOSTNAME = 'mailtester.local';
+
+/**
+ * Default MAIL FROM address
+ */
+const DEFAULT_SENDER = 'verify@mailtester.local';
+
+/**
+ * Longest SMTP reply (all lines, in characters) accepted before the server is treated as broken
+ */
+const MAX_REPLY_LENGTH = 64 * 1024;
+
+/**
+ * Most complete replies that may be waiting unread (servers only reply to commands)
+ */
+const MAX_QUEUED_REPLIES = 8;
+
+/**
+ * Upper bound for waiting on the server's reply to QUIT
+ */
+const QUIT_TIMEOUT_MS = 1000;
+
+/**
+ * One SMTP reply line: 3-digit code, then "-" (more lines follow), " " or nothing (last line)
+ */
+const REPLY_LINE = /^(\d{3})(?:([ -])([\s\S]*))?$/;
+
+/**
  * SMTP response structure
  */
 interface SMTPResponse {
   code: number;
+  /** Text of the final reply line */
   message: string;
-  multiline: boolean;
+  /** Text of every reply line, in order */
+  lines: string[];
+}
+
+/**
+ * Result of one SMTP verification conversation
+ */
+interface SMTPVerificationResult {
+  valid: boolean;
+  mailboxExists: boolean;
+  greylisted: boolean;
+  details: Record<string, unknown>;
 }
 
 /**
@@ -65,113 +116,193 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
- * Parse SMTP response from server
- *
- * @param data - Raw response data from server
- * @returns Parsed SMTP response
+ * Whether a value contains characters that must never be written into an SMTP command:
+ * control characters (CR, LF, NUL, ...), DEL, and the angle brackets that delimit the address.
+ * Writing them would let a crafted address inject extra SMTP commands.
  */
-function parseSMTPResponse(data: string): SMTPResponse {
-  const lines = data.trim().split('\r\n');
-  const lastLine = lines[lines.length - 1] || '';
+function hasUnsafeSmtpCharacters(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f || code === 0x3c || code === 0x3e) {
+      return true;
+    }
+  }
+  return false;
+}
 
-  // SMTP response format: CODE[-] MESSAGE
-  // CODE is 3 digits, - indicates multiline response
-  const match = lastLine.match(/^(\d{3})([- ])(.*)$/);
-  if (!match) {
-    throw new Error(`Invalid SMTP response format: ${lastLine}`);
+/**
+ * Keep long server text out of error messages
+ */
+function truncate(text: string, length: number = 80): string {
+  return text.length > length ? `${text.slice(0, length)}…` : text;
+}
+
+/**
+ * No-op error listener: keeps a late socket error from becoming an uncaught exception
+ */
+function ignoreSocketError(): void {
+  // Intentionally empty
+}
+
+/**
+ * Reads SMTP replies from a socket.
+ *
+ * Attached once per connection (before anything is written), so no reply can be lost.
+ * Collects lines until the final line of a reply and never throws from socket event handlers:
+ * malformed or oversized replies, socket errors and closes reject the pending read instead.
+ */
+class SMTPReplyReader {
+  private readonly decoder = new StringDecoder('utf8');
+  private buffer = '';
+  private lines: string[] = [];
+  private replyLength = 0;
+  private readonly replies: SMTPResponse[] = [];
+  private failure: Error | null = null;
+  private waiter: {
+    resolve: (reply: SMTPResponse) => void;
+    reject: (error: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
+
+  constructor(private readonly socket: net.Socket | tls.TLSSocket) {
+    socket.on('data', this.onData);
+    socket.on('error', this.onError);
+    socket.on('close', this.onClose);
   }
 
-  const code = parseInt(match[1] || '0', 10);
-  const isMultiline = match[2] === '-';
-  const message = match[3] || '';
+  /**
+   * Whether the connection can no longer be used (closed, errored or protocol violation)
+   */
+  get failed(): boolean {
+    return this.failure !== null;
+  }
 
-  return {
-    code,
-    message,
-    multiline: isMultiline,
-  };
-}
+  /**
+   * Whether data was received that has not been read as a reply yet
+   */
+  hasUnreadData(): boolean {
+    return this.buffer.length > 0 || this.lines.length > 0 || this.replies.length > 0;
+  }
 
-/**
- * Read SMTP response from socket
- *
- * @param socket - TCP socket
- * @param timeout - Timeout in milliseconds
- * @returns Parsed SMTP response
- */
-function readSMTPResponse(
-  socket: net.Socket | tls.TLSSocket,
-  timeout: number
-): Promise<SMTPResponse> {
-  return new Promise((resolve, reject) => {
-    let buffer = '';
-    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * Wait for the next complete reply
+   */
+  read(timeout: number): Promise<SMTPResponse> {
+    const queued = this.replies.shift();
+    if (queued) {
+      return Promise.resolve(queued);
+    }
+    if (this.failure) {
+      return Promise.reject(this.failure);
+    }
+    if (this.waiter) {
+      return Promise.reject(new Error('SMTP reply already being awaited'));
+    }
 
-    const cleanup = (): void => {
-      if (timeoutId) {
-        clearTimeout(timeoutId);
-      }
-      socket.removeListener('data', onData);
-      socket.removeListener('error', onError);
-      socket.removeListener('close', onClose);
-    };
-
-    const onData = (chunk: Buffer): void => {
-      buffer += chunk.toString();
-      const response = parseSMTPResponse(buffer);
-
-      // Check if response is complete (not multiline or last line)
-      if (!response.multiline || buffer.endsWith('\r\n')) {
-        cleanup();
-        resolve(response);
-      }
-    };
-
-    const onError = (error: Error): void => {
-      cleanup();
-      reject(error);
-    };
-
-    const onClose = (): void => {
-      cleanup();
-      reject(new Error('Connection closed before response received'));
-    };
-
-    const onTimeout = (): void => {
-      cleanup();
-      reject(new TimeoutError(`SMTP response timeout after ${timeout}ms`, 'smtp', timeout));
-    };
-
-    timeoutId = setTimeout(onTimeout, timeout);
-    socket.on('data', onData);
-    socket.on('error', onError);
-    socket.on('close', onClose);
-  });
-}
-
-/**
- * Send SMTP command and wait for response
- *
- * @param socket - TCP socket
- * @param command - SMTP command to send
- * @param timeout - Timeout in milliseconds
- * @returns Parsed SMTP response
- */
-async function sendSMTPCommand(
-  socket: net.Socket | tls.TLSSocket,
-  command: string,
-  timeout: number
-): Promise<SMTPResponse> {
-  return new Promise((resolve, reject) => {
-    socket.write(`${command}\r\n`, (error) => {
-      if (error) {
-        reject(error);
-        return;
-      }
-
-      readSMTPResponse(socket, timeout).then(resolve).catch(reject);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.waiter = null;
+        reject(new TimeoutError(`SMTP response timeout after ${timeout}ms`, 'smtp', timeout));
+      }, timeout);
+      this.waiter = { resolve, reject, timer };
     });
-  });
+  }
+
+  /**
+   * Stop reading from the socket (e.g. before it is handed to TLS)
+   */
+  detach(): void {
+    this.socket.removeListener('data', this.onData);
+    this.socket.removeListener('close', this.onClose);
+    this.socket.removeListener('error', this.onError);
+    this.socket.on('error', ignoreSocketError);
+    this.fail(new Error('SMTP reader detached'));
+  }
+
+  private readonly onData = (chunk: Buffer | string): void => {
+    if (this.failure) {
+      return;
+    }
+
+    this.buffer += typeof chunk === 'string' ? chunk : this.decoder.write(chunk);
+
+    let newline = this.buffer.indexOf('\n');
+    while (newline !== -1 && !this.failure) {
+      const line = this.buffer.slice(0, newline).replace(/\r$/, '');
+      this.buffer = this.buffer.slice(newline + 1);
+      this.addLine(line);
+      newline = this.buffer.indexOf('\n');
+    }
+
+    if (this.buffer.length > MAX_REPLY_LENGTH) {
+      this.fail(new Error('SMTP reply exceeds the maximum length'));
+    }
+  };
+
+  private readonly onError = (error: Error): void => {
+    this.fail(error);
+  };
+
+  private readonly onClose = (): void => {
+    this.fail(new Error('Connection closed before response received'));
+  };
+
+  private addLine(line: string): void {
+    this.replyLength += line.length;
+    if (this.replyLength > MAX_REPLY_LENGTH) {
+      this.fail(new Error('SMTP reply exceeds the maximum length'));
+      return;
+    }
+
+    const match = REPLY_LINE.exec(line);
+    if (!match) {
+      this.fail(new Error(`Invalid SMTP response format: ${truncate(line)}`));
+      return;
+    }
+
+    const text = match[3] ?? '';
+    this.lines.push(text);
+
+    if (match[2] !== '-') {
+      const reply = {
+        code: Number.parseInt(match[1] ?? '0', 10),
+        message: text,
+        lines: this.lines,
+      };
+      this.lines = [];
+      this.replyLength = 0;
+      this.deliver(reply);
+    }
+  }
+
+  private deliver(reply: SMTPResponse): void {
+    const waiter = this.waiter;
+    if (waiter) {
+      this.waiter = null;
+      clearTimeout(waiter.timer);
+      waiter.resolve(reply);
+      return;
+    }
+
+    this.replies.push(reply);
+    if (this.replies.length > MAX_QUEUED_REPLIES) {
+      this.fail(new Error('Too many unexpected SMTP replies'));
+    }
+  }
+
+  private fail(error: Error): void {
+    if (this.failure) {
+      return;
+    }
+    this.failure = error;
+
+    const waiter = this.waiter;
+    if (waiter) {
+      this.waiter = null;
+      clearTimeout(waiter.timer);
+      waiter.reject(error);
+    }
+  }
 }
 
 /**
@@ -262,6 +393,211 @@ function upgradeToTLS(socket: net.Socket, host: string, timeout: number): Promis
 }
 
 /**
+ * One SMTP connection: writes commands and reads their replies in order
+ */
+class SMTPSession {
+  private reader: SMTPReplyReader;
+  private usable = true;
+  tlsUsed = false;
+
+  private constructor(
+    private socket: net.Socket | tls.TLSSocket,
+    private readonly timeout: number
+  ) {
+    this.reader = new SMTPReplyReader(socket);
+  }
+
+  /**
+   * Open a connection to the SMTP server
+   */
+  static async open(host: string, port: number, timeout: number): Promise<SMTPSession> {
+    const socket = await connectToSMTP(host, port, timeout);
+    return new SMTPSession(socket, timeout);
+  }
+
+  /**
+   * Read the next reply without sending a command (the greeting)
+   */
+  read(): Promise<SMTPResponse> {
+    return this.reader.read(this.timeout);
+  }
+
+  /**
+   * Send one command and wait for its reply
+   */
+  async command(command: string, timeout: number = this.timeout): Promise<SMTPResponse> {
+    // Defense in depth: one command must be exactly one line
+    if (/[\r\n\0]/.test(command)) {
+      throw new Error('Refusing to send an SMTP command that contains a line break or NUL');
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      this.socket.write(`${command}\r\n`, (error) => (error ? reject(error) : resolve()));
+    });
+
+    return this.reader.read(timeout);
+  }
+
+  /**
+   * Switch the connection to TLS (after the server accepted STARTTLS)
+   */
+  async startTLS(host: string): Promise<void> {
+    const unreadData = this.reader.hasUnreadData();
+    this.usable = false;
+    this.reader.detach();
+
+    // Anything sent after the STARTTLS reply but before the handshake could have been injected
+    if (unreadData) {
+      throw new ValidationError(
+        'Unexpected data received after STARTTLS reply',
+        ErrorCode.SMTP_CONNECTION_FAILED,
+        'smtp'
+      );
+    }
+
+    this.socket = await upgradeToTLS(this.socket as net.Socket, host, this.timeout);
+    this.reader = new SMTPReplyReader(this.socket);
+    this.usable = true;
+    this.tlsUsed = true;
+  }
+
+  /**
+   * Say goodbye (best effort, short timeout) and close the connection
+   */
+  async close(): Promise<void> {
+    if (this.usable && !this.reader.failed && !this.socket.destroyed) {
+      await this.command('QUIT', Math.min(this.timeout, QUIT_TIMEOUT_MS)).catch(() => {
+        // Ignore QUIT errors
+      });
+    }
+
+    if (!this.socket.destroyed) {
+      this.socket.destroy();
+    }
+  }
+}
+
+/**
+ * Extension keywords advertised in an EHLO reply (e.g. STARTTLS, PIPELINING, SIZE)
+ */
+function parseCapabilities(reply: SMTPResponse): Set<string> {
+  const keywords = reply.lines.map((line) => (line.trim().split(/\s+/)[0] ?? '').toUpperCase());
+  return new Set(keywords.filter((keyword) => keyword.length > 0));
+}
+
+/**
+ * Send EHLO (falling back to HELO) and return the server's extension keywords
+ */
+async function greetServer(session: SMTPSession): Promise<Set<string>> {
+  const ehloResponse = await session.command(`EHLO ${HELO_HOSTNAME}`);
+  if (ehloResponse.code === 250) {
+    return parseCapabilities(ehloResponse);
+  }
+
+  // Try HELO if EHLO fails (HELO advertises no extensions)
+  const heloFallback = await session.command(`HELO ${HELO_HOSTNAME}`);
+  if (heloFallback.code !== 250) {
+    throw new ValidationError(
+      `HELO/EHLO failed: ${heloFallback.code}`,
+      ErrorCode.SMTP_CONNECTION_FAILED,
+      'smtp',
+      { code: heloFallback.code, message: heloFallback.message }
+    );
+  }
+  return new Set();
+}
+
+/**
+ * Upgrade the session with STARTTLS and greet the server again over TLS
+ */
+async function secureSession(
+  session: SMTPSession,
+  capabilities: Set<string>,
+  mxHost: string
+): Promise<void> {
+  if (!capabilities.has('STARTTLS')) {
+    throw new ValidationError(
+      'TLS required but server does not support STARTTLS',
+      ErrorCode.SMTP_CONNECTION_FAILED,
+      'smtp',
+      { mxHost }
+    );
+  }
+
+  const starttlsResponse = await session.command('STARTTLS');
+  if (starttlsResponse.code !== 220) {
+    throw new ValidationError(
+      `STARTTLS failed: ${starttlsResponse.code}`,
+      ErrorCode.SMTP_CONNECTION_FAILED,
+      'smtp',
+      { code: starttlsResponse.code, message: starttlsResponse.message }
+    );
+  }
+
+  await session.startTLS(mxHost);
+
+  // Re-send EHLO after TLS
+  const tlsHeloResponse = await session.command(`EHLO ${HELO_HOSTNAME}`);
+  if (tlsHeloResponse.code !== 250) {
+    throw new ValidationError(
+      `EHLO after TLS failed: ${tlsHeloResponse.code}`,
+      ErrorCode.SMTP_CONNECTION_FAILED,
+      'smtp',
+      { code: tlsHeloResponse.code, message: tlsHeloResponse.message }
+    );
+  }
+}
+
+/**
+ * Send RCPT TO and interpret the reply
+ */
+async function checkRecipient(
+  session: SMTPSession,
+  email: string,
+  mxHost: string,
+  port: number
+): Promise<SMTPVerificationResult> {
+  const rcptToResponse = await session.command(`RCPT TO:<${email}>`);
+  const { code, message } = rcptToResponse;
+
+  if (code === 250 || code === 251) {
+    // Mailbox exists
+    return {
+      valid: true,
+      mailboxExists: true,
+      greylisted: false,
+      details: { mxHost, port, code, message, tlsUsed: session.tlsUsed },
+    };
+  }
+
+  if (code === 450 || code === 451) {
+    // Greylisting (temporary failure)
+    return {
+      valid: false,
+      mailboxExists: false,
+      greylisted: true,
+      details: { mxHost, port, code, message, greylisted: true },
+    };
+  }
+
+  if (code === 550 || code === 551 || code === 553) {
+    // Mailbox does not exist
+    return {
+      valid: false,
+      mailboxExists: false,
+      greylisted: false,
+      details: { mxHost, port, code, message },
+    };
+  }
+
+  // Other error codes
+  throw new ValidationError(`RCPT TO failed: ${code}`, ErrorCode.SMTP_CONNECTION_FAILED, 'smtp', {
+    code,
+    message,
+  });
+}
+
+/**
  * Perform SMTP mailbox verification
  *
  * @param email - Email address to verify
@@ -273,27 +609,17 @@ async function performSMTPVerification(
   email: string,
   mxHost: string,
   config: SMTPValidatorConfig
-): Promise<{
-  valid: boolean;
-  mailboxExists: boolean;
-  greylisted: boolean;
-  details: Record<string, unknown>;
-}> {
+): Promise<SMTPVerificationResult> {
   const timeout = config.timeout ?? 10000;
   const port = config.port ?? 25;
-  const sender = config.sender ?? 'verify@mailtester.local';
-  const tlsRequired = config.tlsRequired ?? false;
-  const verifyMailbox = config.verifyMailbox ?? true;
+  const sender = config.sender ?? DEFAULT_SENDER;
 
-  let socket: net.Socket | tls.TLSSocket | null = null;
-  let tlsUsed = false;
+  // Step 1: Connect to SMTP server
+  const session = await SMTPSession.open(mxHost, port, timeout);
 
   try {
-    // Step 1: Connect to SMTP server
-    socket = await connectToSMTP(mxHost, port, timeout);
-
     // Step 2: Read initial greeting (220)
-    const greeting = await readSMTPResponse(socket, timeout);
+    const greeting = await session.read();
     if (greeting.code !== 220) {
       throw new ValidationError(
         `Unexpected greeting code: ${greeting.code}`,
@@ -304,61 +630,15 @@ async function performSMTPVerification(
     }
 
     // Step 3: Send EHLO/HELO command
-    const hostname = 'mailtester.local';
-    const heloResponse = await sendSMTPCommand(socket, `EHLO ${hostname}`, timeout);
-    if (heloResponse.code !== 250) {
-      // Try HELO if EHLO fails
-      const heloFallback = await sendSMTPCommand(socket, `HELO ${hostname}`, timeout);
-      if (heloFallback.code !== 250) {
-        throw new ValidationError(
-          `HELO/EHLO failed: ${heloFallback.code}`,
-          ErrorCode.SMTP_CONNECTION_FAILED,
-          'smtp',
-          { code: heloFallback.code, message: heloFallback.message }
-        );
-      }
-    }
+    const capabilities = await greetServer(session);
 
-    // Step 4: Check for STARTTLS support and upgrade if needed
-    const supportsSTARTTLS = heloResponse.message.toLowerCase().includes('starttls');
-    if (tlsRequired && !supportsSTARTTLS) {
-      throw new ValidationError(
-        'TLS required but server does not support STARTTLS',
-        ErrorCode.SMTP_CONNECTION_FAILED,
-        'smtp',
-        { mxHost }
-      );
-    }
-
-    if (supportsSTARTTLS && (tlsRequired || config.tlsRequired !== false)) {
-      const starttlsResponse = await sendSMTPCommand(socket, 'STARTTLS', timeout);
-      if (starttlsResponse.code !== 220) {
-        throw new ValidationError(
-          `STARTTLS failed: ${starttlsResponse.code}`,
-          ErrorCode.SMTP_CONNECTION_FAILED,
-          'smtp',
-          { code: starttlsResponse.code, message: starttlsResponse.message }
-        );
-      }
-      // Upgrade to TLS
-      const plainSocket = socket as net.Socket;
-      socket = await upgradeToTLS(plainSocket, mxHost, timeout);
-      tlsUsed = true;
-
-      // Re-send EHLO after TLS
-      const tlsHeloResponse = await sendSMTPCommand(socket, `EHLO ${hostname}`, timeout);
-      if (tlsHeloResponse.code !== 250) {
-        throw new ValidationError(
-          `EHLO after TLS failed: ${tlsHeloResponse.code}`,
-          ErrorCode.SMTP_CONNECTION_FAILED,
-          'smtp',
-          { code: tlsHeloResponse.code, message: tlsHeloResponse.message }
-        );
-      }
+    // Step 4: Upgrade to TLS when required
+    if (config.tlsRequired) {
+      await secureSession(session, capabilities, mxHost);
     }
 
     // Step 5: Send MAIL FROM command
-    const mailFromResponse = await sendSMTPCommand(socket, `MAIL FROM:<${sender}>`, timeout);
+    const mailFromResponse = await session.command(`MAIL FROM:<${sender}>`);
     if (mailFromResponse.code !== 250) {
       throw new ValidationError(
         `MAIL FROM failed: ${mailFromResponse.code}`,
@@ -369,135 +649,62 @@ async function performSMTPVerification(
     }
 
     // Step 6: Send RCPT TO command (verify mailbox)
-    if (verifyMailbox) {
-      const rcptToResponse = await sendSMTPCommand(socket, `RCPT TO:<${email}>`, timeout);
-
-      // Handle different response codes
-      if (rcptToResponse.code === 250 || rcptToResponse.code === 251) {
-        // Mailbox exists
-        return {
-          valid: true,
-          mailboxExists: true,
-          greylisted: false,
-          details: {
-            mxHost,
-            port,
-            code: rcptToResponse.code,
-            message: rcptToResponse.message,
-            tlsUsed,
-          },
-        };
-      } else if (rcptToResponse.code === 450 || rcptToResponse.code === 451) {
-        // Greylisting (temporary failure)
-        return {
-          valid: false,
-          mailboxExists: false,
-          greylisted: true,
-          details: {
-            mxHost,
-            port,
-            code: rcptToResponse.code,
-            message: rcptToResponse.message,
-            greylisted: true,
-          },
-        };
-      } else if (
-        rcptToResponse.code === 550 ||
-        rcptToResponse.code === 551 ||
-        rcptToResponse.code === 553
-      ) {
-        // Mailbox does not exist
-        return {
-          valid: false,
-          mailboxExists: false,
-          greylisted: false,
-          details: {
-            mxHost,
-            port,
-            code: rcptToResponse.code,
-            message: rcptToResponse.message,
-          },
-        };
-      } else {
-        // Other error codes
-        throw new ValidationError(
-          `RCPT TO failed: ${rcptToResponse.code}`,
-          ErrorCode.SMTP_CONNECTION_FAILED,
-          'smtp',
-          { code: rcptToResponse.code, message: rcptToResponse.message }
-        );
-      }
-    } else {
-      // Mailbox verification disabled, assume valid
-      return {
-        valid: true,
-        mailboxExists: false,
-        greylisted: false,
-        details: {
-          mxHost,
-          port,
-          message: 'Mailbox verification disabled',
-        },
-      };
-    }
-  } catch (error) {
-    // Clean up socket
-    if (socket) {
-      try {
-        await sendSMTPCommand(socket, 'QUIT', timeout).catch(() => {
-          // Ignore QUIT errors
-        });
-        socket.destroy();
-      } catch {
-        // Ignore cleanup errors
-      }
+    if (config.verifyMailbox ?? true) {
+      return await checkRecipient(session, email, mxHost, port);
     }
 
-    throw error;
+    // Mailbox verification disabled, assume valid
+    return {
+      valid: true,
+      mailboxExists: false,
+      greylisted: false,
+      details: { mxHost, port, message: 'Mailbox verification disabled' },
+    };
   } finally {
-    // Ensure socket is closed
-    if (socket && !socket.destroyed) {
-      socket.destroy();
-    }
+    // QUIT (success and error paths) and close the socket
+    await session.close();
   }
 }
 
 /**
- * Get MX host from email domain
- * Uses MX validator's DNS lookup logic
+ * Get the preferred mail host for a domain: lowest-priority MX, else the first A record.
+ * A null MX (RFC 7505) means the domain accepts no email: no host, no A-record fallback.
  *
  * @param domain - Email domain
- * @returns MX hostname or null
+ * @param timeout - Timeout per DNS lookup in milliseconds
+ * @returns Mail host or null
+ * @throws {TimeoutError} If a DNS lookup does not answer within `timeout`
  */
-async function getMXHost(domain: string): Promise<string | null> {
+async function getMXHost(domain: string, timeout: number): Promise<string | null> {
+  const timedOut = (): TimeoutError =>
+    new TimeoutError(`DNS lookup timed out for ${domain}`, 'smtp', timeout, { domain });
+
+  // Try MX records first
   try {
-    const dns = await import('dns');
-    const resolver = dns.promises;
-
-    // Try MX records first
-    try {
-      const mxRecords = await resolver.resolveMx(domain);
-      if (mxRecords && mxRecords.length > 0) {
-        // Sort by priority and return lowest priority (highest preference)
-        mxRecords.sort((a, b) => a.priority - b.priority);
-        return mxRecords[0]?.exchange || null;
-      }
-    } catch {
-      // MX lookup failed, try A record
+    const mxRecords = await resolveMx(domain, timeout);
+    if (mxRecords.length > 0) {
+      // Sort by priority and return lowest priority (highest preference)
+      const usable = mxRecords
+        .filter((record) => !isNullMxExchange(record.exchange))
+        .sort((a, b) => a.priority - b.priority);
+      return usable[0]?.exchange ?? null;
     }
-
-    // Fallback to A record
-    try {
-      const aRecords = await resolver.resolve4(domain);
-      if (aRecords && aRecords.length > 0) {
-        return aRecords[0] || null;
-      }
-    } catch {
-      // A record lookup also failed
+  } catch (error) {
+    if (isDnsTimeoutError(error)) {
+      throw timedOut();
     }
+    // MX lookup failed, try A record
+  }
 
-    return null;
-  } catch {
+  // Fallback to A record
+  try {
+    const aRecords = await resolve4(domain, timeout);
+    return aRecords[0] ?? null;
+  } catch (error) {
+    if (isDnsTimeoutError(error)) {
+      throw timedOut();
+    }
+    // A record lookup also failed
     return null;
   }
 }
@@ -529,15 +736,26 @@ export class SMTPValidator extends BaseValidator {
   private readonly verifyMailbox: boolean;
   private readonly port: number;
 
+  /**
+   * @throws {ConfigurationError} If `sender` contains control characters or angle brackets
+   */
   constructor(config?: SMTPValidatorConfig) {
     super('smtp', { enabled: config?.enabled ?? false }); // Disabled by default (slow)
 
     this.timeout = config?.timeout ?? 10000;
     this.retries = config?.retries ?? 1;
-    this.sender = config?.sender ?? 'verify@mailtester.local';
+    this.sender = config?.sender ?? DEFAULT_SENDER;
     this.tlsRequired = config?.tlsRequired ?? false;
     this.verifyMailbox = config?.verifyMailbox ?? true;
     this.port = config?.port ?? 25;
+
+    if (hasUnsafeSmtpCharacters(String(this.sender))) {
+      throw new ConfigurationError(
+        'Invalid SMTP sender: it must not contain control characters (such as line breaks) or angle brackets',
+        ErrorCode.INVALID_CONFIG,
+        { option: 'smtp.sender' }
+      );
+    }
   }
 
   /**
@@ -557,6 +775,17 @@ export class SMTPValidator extends BaseValidator {
       // Normalize email
       const normalized = this.normalizeEmail(email);
 
+      // Never write line breaks, control characters or angle brackets into the SMTP session
+      if (hasUnsafeSmtpCharacters(normalized)) {
+        return this.createErrorResult(
+          new ValidationError(
+            'Email contains characters that are not allowed in an SMTP command',
+            ErrorCode.REGEX_INVALID_FORMAT,
+            this.name
+          )
+        );
+      }
+
       // Extract domain for validation
       const domain = this.extractDomain(normalized);
       if (!domain) {
@@ -568,7 +797,7 @@ export class SMTPValidator extends BaseValidator {
       }
 
       // Get MX host for domain
-      const mxHost = await getMXHost(domain);
+      const mxHost = await getMXHost(domain, this.timeout);
       if (!mxHost) {
         return this.createErrorResult(
           new ValidationError(
@@ -580,137 +809,140 @@ export class SMTPValidator extends BaseValidator {
         );
       }
 
-      // Perform SMTP verification with retry logic
-      let lastError: Error | null = null;
-      let lastResult: {
-        valid: boolean;
-        mailboxExists: boolean;
-        greylisted: boolean;
-        details: Record<string, unknown>;
-      } | null = null;
-
-      for (let attempt = 0; attempt <= this.retries; attempt++) {
-        try {
-          const result = await performSMTPVerification(normalized, mxHost, {
-            timeout: this.timeout,
-            sender: this.sender,
-            tlsRequired: this.tlsRequired,
-            verifyMailbox: this.verifyMailbox,
-            port: this.port,
-          });
-
-          // If greylisted, retry once more
-          if (result.greylisted && attempt < this.retries) {
-            await sleep(2000); // Wait 2 seconds before retry
-            continue;
-          }
-
-          lastResult = result;
-          break;
-        } catch (error) {
-          lastError = error instanceof Error ? error : new Error(String(error));
-
-          // Don't retry on certain errors (e.g., mailbox not found)
-          if (
-            error instanceof ValidationError &&
-            (error.code === ErrorCode.SMTP_MAILBOX_NOT_FOUND ||
-              error.code === ErrorCode.MX_NOT_FOUND)
-          ) {
-            throw error;
-          }
-
-          // If this is not the last attempt, wait with exponential backoff
-          if (attempt < this.retries) {
-            const delay = Math.min(1000 * Math.pow(2, attempt), 5000); // Max 5 seconds
-            await sleep(delay);
-          }
-        }
-      }
-
-      // Handle results
-      if (lastResult) {
-        if (lastResult.valid) {
-          return this.createResult(true, {
-            ...lastResult.details,
-            mailboxExists: lastResult.mailboxExists,
-            greylisted: lastResult.greylisted,
-          });
-        } else {
-          // Mailbox doesn't exist or greylisted
-          if (lastResult.greylisted) {
-            return this.createErrorResult(
-              new ValidationError(
-                `Mailbox verification greylisted (temporary failure)`,
-                ErrorCode.SMTP_CONNECTION_FAILED,
-                this.name,
-                {
-                  ...lastResult.details,
-                  greylisted: true,
-                }
-              )
-            );
-          } else {
-            return this.createErrorResult(
-              new ValidationError(
-                `Mailbox does not exist`,
-                ErrorCode.SMTP_MAILBOX_NOT_FOUND,
-                this.name,
-                lastResult.details
-              )
-            );
-          }
-        }
-      }
-
-      // All retries exhausted
-      if (lastError) {
-        throw lastError;
-      }
-
-      throw new ValidationError(
-        'SMTP verification failed',
-        ErrorCode.SMTP_CONNECTION_FAILED,
-        this.name
-      );
+      const result = await this.verifyWithRetries(normalized, mxHost);
+      return this.toValidatorResult(result);
     } catch (error) {
-      // Handle errors gracefully
-      if (error instanceof ValidationError) {
-        return this.createErrorResult(error);
+      return this.toErrorResult(error, email);
+    }
+  }
+
+  /**
+   * Perform SMTP verification with retry logic (retries transient failures and greylisting)
+   */
+  private async verifyWithRetries(email: string, mxHost: string): Promise<SMTPVerificationResult> {
+    let lastError: Error | null = null;
+
+    for (let attempt = 0; attempt <= this.retries; attempt++) {
+      try {
+        const result = await performSMTPVerification(email, mxHost, {
+          timeout: this.timeout,
+          sender: this.sender,
+          tlsRequired: this.tlsRequired,
+          verifyMailbox: this.verifyMailbox,
+          port: this.port,
+        });
+
+        // If greylisted, retry once more
+        if (result.greylisted && attempt < this.retries) {
+          await sleep(2000); // Wait 2 seconds before retry
+          continue;
+        }
+
+        return result;
+      } catch (error) {
+        lastError = error instanceof Error ? error : new Error(String(error));
+
+        // Don't retry on certain errors (e.g., mailbox not found)
+        if (
+          error instanceof ValidationError &&
+          (error.code === ErrorCode.SMTP_MAILBOX_NOT_FOUND || error.code === ErrorCode.MX_NOT_FOUND)
+        ) {
+          throw error;
+        }
+
+        // If this is not the last attempt, wait with exponential backoff
+        if (attempt < this.retries) {
+          const delay = Math.min(1000 * Math.pow(2, attempt), 5000); // Max 5 seconds
+          await sleep(delay);
+        }
       }
+    }
 
-      // Extract domain for error details
-      const domain = this.extractDomain(email);
+    // All retries exhausted
+    throw (
+      lastError ??
+      new ValidationError('SMTP verification failed', ErrorCode.SMTP_CONNECTION_FAILED, this.name)
+    );
+  }
 
-      // Convert errors to appropriate error type
-      const errorMessage = error instanceof Error ? error.message : 'SMTP verification failed';
+  /**
+   * Convert a completed SMTP conversation into a validator result
+   */
+  private toValidatorResult(result: SMTPVerificationResult): ValidatorResult {
+    if (result.valid) {
+      return this.createResult(true, {
+        ...result.details,
+        mailboxExists: result.mailboxExists,
+        greylisted: result.greylisted,
+      });
+    }
 
-      // Check for timeout errors
-      if (errorMessage.includes('timeout') || error instanceof TimeoutError) {
-        return this.createErrorResult(
-          new TimeoutError(`SMTP validation timed out for ${domain}`, this.name, this.timeout, {
-            domain,
-            originalError: errorMessage,
-          })
-        );
-      }
-
-      // Check for connection errors
-      if (errorMessage.includes('ECONNREFUSED') || errorMessage.includes('ENOTFOUND')) {
-        return this.createErrorResult(
-          new NetworkError(`Failed to connect to SMTP server for ${domain}`, this.name, {
-            domain,
-            originalError: errorMessage,
-          })
-        );
-      }
-
-      // Other errors
+    // Mailbox doesn't exist or greylisted
+    if (result.greylisted) {
       return this.createErrorResult(
-        new NetworkError(`SMTP verification failed for ${domain}: ${errorMessage}`, this.name, {
+        new ValidationError(
+          `Mailbox verification greylisted (temporary failure)`,
+          ErrorCode.SMTP_CONNECTION_FAILED,
+          this.name,
+          {
+            ...result.details,
+            greylisted: true,
+          }
+        )
+      );
+    }
+
+    return this.createErrorResult(
+      new ValidationError(
+        `Mailbox does not exist`,
+        ErrorCode.SMTP_MAILBOX_NOT_FOUND,
+        this.name,
+        result.details
+      )
+    );
+  }
+
+  /**
+   * Convert a thrown error into a validator result
+   */
+  private toErrorResult(error: unknown, email: string): ValidatorResult {
+    // Handle errors gracefully
+    if (error instanceof ValidationError) {
+      return this.createErrorResult(error);
+    }
+
+    // Extract domain for error details
+    const domain = this.extractDomain(email);
+
+    // Convert errors to appropriate error type
+    const errorMessage = error instanceof Error ? error.message : 'SMTP verification failed';
+
+    // Check for timeout errors
+    if (errorMessage.includes('timeout')) {
+      return this.createErrorResult(
+        new TimeoutError(`SMTP validation timed out for ${domain}`, this.name, this.timeout, {
           domain,
           originalError: errorMessage,
         })
       );
     }
+
+    // Check for connection errors
+    if (errorMessage.includes('ECONNREFUSED') || errorMessage.includes('ENOTFOUND')) {
+      return this.createErrorResult(
+        new NetworkError(`Failed to connect to SMTP server for ${domain}`, this.name, {
+          domain,
+          originalError: errorMessage,
+        })
+      );
+    }
+
+    // Other errors
+    return this.createErrorResult(
+      new NetworkError(`SMTP verification failed for ${domain}: ${errorMessage}`, this.name, {
+        domain,
+        originalError: errorMessage,
+      })
+    );
   }
 }

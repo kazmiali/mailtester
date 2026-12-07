@@ -12,7 +12,7 @@ describe('PERF-1: DNS timeout timers', () => {
     vi.useRealTimers();
   });
 
-  it.fails('leaves no pending timers once the MX lookup has resolved', async () => {
+  it('leaves no pending timers once the MX lookup has resolved', async () => {
     vi.useFakeTimers();
 
     const result = await new MXValidator().validate('user@gmail.com');
