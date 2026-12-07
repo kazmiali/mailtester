@@ -103,35 +103,46 @@ Security and bug-fix release. No public API was removed or renamed. Items marked
 ## [1.1.3] - 2026-05-06
 
 ### Fixed
-- Added `co.in` to typo detector TLD list for better Indian email validation
+- Added `co.in` to the typo detector's TLD list for better Indian email validation.
 
 ### Changed
-- Updated documentation homepage URL to https://mailtester.alikazmi.dev/
+- Package `homepage` now points to the documentation site at https://mailtester.alikazmi.dev/.
+
+---
+
+## [1.1.2] - 2026-01-20
+
+### Changed
+- **Typo detection no longer uses `mailcheck`.** It is now built in, based on Levenshtein distance,
+  with its own lists of popular domains and top-level domains. Suggestions can differ from 1.1.1.
+
+### Removed
+- `mailcheck` dependency (unmaintained since 2014).
+
+---
+
+## [1.1.1] - 2026-01-20
+
+### Changed
+- README badges only (npm total downloads; coverage badge removed). No code changes.
 
 ---
 
 ## [1.1.0] - 2026-01-20
 
 ### Changed
-- **Node.js support expanded** from 18.0.0 to 16.0.0 for broader compatibility
-- Updated documentation to reflect Node 16 support
-
-### Updated
-- Root package.json engines: >=16.0.0
-- Core package.json engines: >=16.0.0
-- README.md requirements section
-- Documentation site (getting-started.md, why.md)
+- **Node.js requirement lowered** from 18.0.0 to 16.0.0 (`engines.node: ">=16.0.0"`). No code changes.
 
 ---
 
 ## [1.0.2] - 2025-11-28
 
 ### Changed
-- **Node.js requirement lowered** from 20.0.0 to 18.0.0 for broader compatibility
+- **Node.js requirement lowered** from 20.0.0 to 18.0.0 (`engines.node: ">=18.0.0"`). No code changes.
 
 ---
 
-## [1.0.2] - 2025-11-28
+## [1.0.1] - 2025-11-28
 
 ### Added
 - **Documentation Site** - VitePress-powered documentation at https://mailtester.alikazmi.dev/
@@ -142,7 +153,7 @@ Security and bug-fix release. No public API was removed or renamed. Items marked
   - Code examples
 
 ### Changed
-- Updated package homepage to point to documentation site
+- Updated package homepage to point to documentation site. No code changes.
 
 ---
 
@@ -158,7 +169,6 @@ This is the first stable release of `@mailtester/core`, a modern, high-performan
 - **Regex Validator** - RFC 5322 compliant email format validation
   - Strict mode: Full RFC compliance with quoted strings
   - Loose mode: Practical validation for common formats
-  - Support for internationalized domain names (IDN)
   - Detailed error messages for validation failures
 
 - **Typo Validator** - Domain typo detection and suggestions
@@ -222,22 +232,26 @@ This is the first stable release of `@mailtester/core`, a modern, high-performan
 - Package size: ~25KB gzipped
 
 ### Technical
-- Node.js 18+ required
+- Node.js 20+ required
 - TypeScript 5.3+ with strict mode
 - ESM and CommonJS dual exports
 - 90%+ test coverage (644 tests)
 
 ---
 
-## [1.0.0-beta.1] - 2025-11-27
+## [1.0.0-beta.1] - 2025-11-28
 
 ### Added
 - Initial beta release with all core features
 - See [1.0.0] for full feature list
 
 [Unreleased]: https://github.com/kazmiali/mailtester/compare/v1.2.0...HEAD
-[1.2.0]: https://github.com/kazmiali/mailtester/compare/v1.1.3...main
+[1.2.0]: https://github.com/kazmiali/mailtester/releases/tag/v1.2.0
 [1.1.3]: https://github.com/kazmiali/mailtester/releases/tag/v1.1.3
+[1.1.2]: https://github.com/kazmiali/mailtester/releases/tag/v1.1.2
+[1.1.1]: https://github.com/kazmiali/mailtester/releases/tag/v1.1.1
 [1.1.0]: https://github.com/kazmiali/mailtester/releases/tag/v1.1.0
+[1.0.2]: https://github.com/kazmiali/mailtester/releases/tag/v1.0.2
+[1.0.1]: https://github.com/kazmiali/mailtester/releases/tag/v1.0.1
 [1.0.0]: https://github.com/kazmiali/mailtester/releases/tag/v1.0.0
 [1.0.0-beta.1]: https://github.com/kazmiali/mailtester/releases/tag/v1.0.0-beta.1

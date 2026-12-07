@@ -1,7 +1,6 @@
 {
   "name": "mailtester",
-  "version": "1.0.0",
-  "description": "Modern, high-performance email validation library with intelligent scoring, caching, and bulk validation",
+  "description": "Monorepo for @mailtester/core, a modern email validation library for Node.js",
   "private": true,
   "workspaces": [
     "packages/*"
