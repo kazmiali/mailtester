@@ -35,8 +35,12 @@ export interface DisposableValidatorConfig {
 }
 
 /**
- * Common patterns that indicate disposable email services
- * These patterns are often used in disposable email domain names
+ * Name patterns of known disposable email services (e.g. "10minutemail", "tempmail").
+ *
+ * Only service brand names are listed. Generic words such as `test.`, `temp.`, `spam.` or
+ * `noreply.` are deliberately not patterns: they are common, legitimate (sub)domains
+ * (`test.company.com`, `noreply.github.com`), and real disposable services are covered by the
+ * detect-disposable-email dataset.
  */
 const DISPOSABLE_PATTERNS = [
   /^10minutemail/i,
@@ -59,19 +63,6 @@ const DISPOSABLE_PATTERNS = [
   /^spamgourmet/i,
   /^spamhole/i,
   /^spamtraps/i,
-  /^spam\./i,
-  /^temp\./i,
-  /^tmp\./i,
-  /^test\./i,
-  /^throwaway\./i,
-  /^trash\./i,
-  /^disposable\./i,
-  /^fake\./i,
-  /^spam\./i,
-  /^noreply\./i,
-  /^no-reply\./i,
-  /^donotreply\./i,
-  /^do-not-reply\./i,
 ];
 
 /**

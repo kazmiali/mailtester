@@ -23,7 +23,7 @@ describe('BUG-8: disposable pattern false positives', () => {
   const validator = new DisposableValidator();
 
   for (const domain of LEGITIMATE) {
-    it.fails(`does not flag ${domain} as disposable`, async () => {
+    it(`does not flag ${domain} as disposable`, async () => {
       const result = await validator.validate(`someone@${domain}`);
       expect(result.valid).toBe(true);
     });

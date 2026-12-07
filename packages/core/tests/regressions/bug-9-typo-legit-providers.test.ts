@@ -26,12 +26,35 @@ const ALREADY_OK = [
 describe('BUG-9: typo suggestions for legitimate providers', () => {
   const validator = new TypoValidator();
 
-  it.fails('does not suggest a correction for ymail.com (Yahoo)', async () => {
+  it('does not suggest a correction for ymail.com (Yahoo)', async () => {
     const result = await validator.validate('someone@ymail.com');
 
     expect(result.valid).toBe(true);
     expect(result.error).toBeUndefined();
   });
+
+  // Found while fixing (2026-12-06): more real providers that were "corrected" (valid: false)
+  it.each([
+    ['protonmail.ch', 'protonmail.com'],
+    ['foxmail.com', 'hotmail.com'],
+    ['email.com', 'gmail.com'],
+  ])('does not suggest a correction for %s (was: %s)', async (domain) => {
+    const result = await validator.validate(`someone@${domain}`);
+
+    expect(result.valid).toBe(true);
+    expect(result.error).toBeUndefined();
+  });
+
+  // Regional provider domains used to get a below-threshold suggestion in `details`
+  it.each(['hotmail.co.uk', 'yahoo.co.uk', 'outlook.de', 'gmx.net', 'fastmail.com'])(
+    'reports no suggestion at all for %s',
+    async (domain) => {
+      const result = await validator.validate(`someone@${domain}`);
+
+      expect(result.valid).toBe(true);
+      expect(result.details).toMatchObject({ suggestion: null });
+    }
+  );
 
   for (const domain of ALREADY_OK) {
     it(`does not suggest a correction for ${domain} (guard)`, async () => {

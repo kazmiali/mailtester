@@ -308,11 +308,20 @@ describe('DisposableValidator', () => {
         expect(details?.reason).toBe('pattern_match');
       });
 
-      it('should detect spam. pattern when enabled', async () => {
+      it('should not treat a generic spam. subdomain as disposable', async () => {
+        // Generic prefixes (spam., test., temp., noreply., ...) are legitimate subdomains (BUG-8)
         const v = new DisposableValidator({
           enablePatternDetection: true,
         });
         const result = await v.validate('user@spam.example.com');
+        expect(result.valid).toBe(true);
+      });
+
+      it('should detect a brand-name pattern when enabled', async () => {
+        const v = new DisposableValidator({
+          enablePatternDetection: true,
+        });
+        const result = await v.validate('user@spamgourmet-mirror.net');
         expect(result.valid).toBe(false);
         expect(result.error?.code).toBe(ErrorCode.DISPOSABLE_DOMAIN);
         const details = result.error?.details as Record<string, unknown>;
@@ -329,15 +338,13 @@ describe('DisposableValidator', () => {
         expect(result.valid).toBe(true);
       });
 
-      it('should detect temp. pattern when enabled', async () => {
+      it('should not treat a generic temp. subdomain as disposable', async () => {
+        // Generic prefixes are legitimate subdomains (BUG-8)
         const v = new DisposableValidator({
           enablePatternDetection: true,
         });
         const result = await v.validate('user@temp.example.com');
-        expect(result.valid).toBe(false);
-        expect(result.error?.code).toBe(ErrorCode.DISPOSABLE_DOMAIN);
-        const details = result.error?.details as Record<string, unknown>;
-        expect(details?.reason).toBe('pattern_match');
+        expect(result.valid).toBe(true);
       });
     });
 

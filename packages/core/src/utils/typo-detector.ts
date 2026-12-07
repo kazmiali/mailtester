@@ -208,6 +208,69 @@ export const POPULAR_TOP_LEVEL_DOMAINS = [
   'today',
 ];
 
+/**
+ * Real mail-provider domains that look like typos of popular domains (e.g. ymail.com vs
+ * gmail.com, hotmail.co.uk vs hotmail.com). They are never "corrected".
+ * Each entry was checked to have MX records pointing at that provider's mail servers.
+ */
+export const KNOWN_PROVIDER_DOMAINS: ReadonlySet<string> = new Set([
+  // Yahoo / AOL
+  'ymail.com',
+  'rocketmail.com',
+  'aim.com',
+  'yahoo.co.uk',
+  'yahoo.co.in',
+  'yahoo.co.jp',
+  'yahoo.com.au',
+  'yahoo.com.br',
+  'yahoo.ca',
+  'yahoo.de',
+  'yahoo.es',
+  'yahoo.fr',
+  'yahoo.it',
+  'sky.com',
+  // Google
+  'googlemail.com',
+  // Microsoft
+  'hotmail.co.uk',
+  'hotmail.de',
+  'hotmail.es',
+  'hotmail.fr',
+  'hotmail.it',
+  'live.co.uk',
+  'live.fr',
+  'outlook.de',
+  'outlook.fr',
+  // Proton
+  'protonmail.ch',
+  'proton.me',
+  'pm.me',
+  // Other providers
+  'hey.com',
+  'fastmail.com',
+  'fastmail.fm',
+  'tutanota.com',
+  'tutanota.de',
+  'tuta.io',
+  'tuta.com',
+  'zohomail.com',
+  'gmx.de',
+  'gmx.net',
+  'gmx.at',
+  'gmx.ch',
+  'yandex.ru',
+  'ya.ru',
+  'hushmail.com',
+  'mailbox.org',
+  'posteo.de',
+  'posteo.net',
+  'runbox.com',
+  'foxmail.com',
+  'sina.cn',
+  '139.com',
+  'email.com',
+]);
+
 export interface TypoSuggestion {
   full: string;
   address: string;
@@ -229,10 +292,8 @@ function splitEmail(email: string): { address: string; domain: string } | null {
   if (parts.length !== 2) {
     return null;
   }
-  return {
-    address: parts[0]!,
-    domain: parts[1]!,
-  };
+  const [address = '', domain = ''] = parts;
+  return { address, domain };
 }
 
 /**
@@ -247,17 +308,11 @@ function splitDomain(domain: string): {
     return null;
   }
 
-  if (parts.length === 2) {
-    return {
-      secondLevel: parts[0]!,
-      topLevel: parts[1]!,
-    };
-  }
-
-  const topLevel = parts.slice(1).join('.');
+  // "gmail.com" -> gmail + com; "yahoo.co.uk" -> yahoo + co.uk
+  const [secondLevel = '', ...topLevelParts] = parts;
   return {
-    secondLevel: parts[0]!,
-    topLevel,
+    secondLevel,
+    topLevel: topLevelParts.join('.'),
   };
 }
 
@@ -282,7 +337,7 @@ export function detectTypo(
 
   const { address, domain } = emailParts;
 
-  if (domains.includes(domain)) {
+  if (domains.includes(domain) || KNOWN_PROVIDER_DOMAINS.has(domain)) {
     return null;
   }
 
