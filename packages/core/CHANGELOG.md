@@ -76,6 +76,15 @@ Security and bug-fix release. No public API was removed or renamed. Items marked
 - Options that are accepted but not implemented in 1.x are marked in the type docs:
   the global `timeout` (enforced from v1.3.0; use `mx.timeout` / `smtp.timeout`),
   `mx.dnsServers`, `regex.allowComments`, and custom validator entries in `config.validators`.
+- README and documentation site corrected to match the code: the real error codes, error
+  handling (`validate()` only throws `ConfigurationError`), scores and the maximum per preset,
+  every validator option with its default, null MX (`user@example.com` is invalid when the MX
+  check runs), rate-limited bulk results, and the SMTP check that the default (strict) settings
+  run on port 25. The IDN claim was removed (Unicode domains are not accepted in 1.x).
+- New documentation pages: **Security & Operations** and **Benchmarks**.
+- Changelog history repaired against the published packages: 1.0.1 and 1.0.2 had swapped
+  entries, 1.1.1 only changed the README (the `mailcheck` replacement shipped in 1.1.2), and
+  1.0.0 required Node.js 20.
 
 ---
 
